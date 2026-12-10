@@ -16,15 +16,15 @@ jobs:
       - name: Locate mobile folder
         id: locate
         run: |
-          if [ -d "mobile" ]; then
-            echo "dir=mobile" >> "$GITHUB_OUTPUT"
-          elif [ -d "vendorra-fullstack-apk/mobile" ]; then
-            echo "dir=vendorra-fullstack-apk/mobile" >> "$GITHUB_OUTPUT"
-          else
-            echo "ERROR: mobile/ folder not found in repository."
-            ls -la
+          MOBILE_DIR=$(find . -maxdepth 5 -type d -name "mobile" -not -path "*/node_modules/*" | head -n 1)
+          if [ -z "$MOBILE_DIR" ]; then
+            echo "ERROR: mobile/ folder not found anywhere in repository."
+            find . -maxdepth 4
             exit 1
           fi
+          MOBILE_DIR="${MOBILE_DIR#./}"
+          echo "Found mobile folder at: $MOBILE_DIR"
+          echo "dir=$MOBILE_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
