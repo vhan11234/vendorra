@@ -155,6 +155,11 @@
             <div id="user-role-pill" class="text-[10px] font-extrabold uppercase text-brand-600">BUYER</div>
           </div>
         </button>
+        <button type="button" id="btn-signout-top" data-action="sign-out" title="Sign Out"
+          class="px-2.5 py-1.5 rounded-xl text-xs font-bold border border-stone-200 bg-white text-ink-700 hover:bg-red-50 hover:text-red-700 hover:border-red-200 flex items-center gap-1.5 transition">
+          <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+          <span class="hidden md:inline">Sign Out</span>
+        </button>
       </div>
     </div>
   </header>
@@ -204,7 +209,7 @@
       // =========================================================================
       // 1. SEED DATA, ROLE NORMALIZATION & PERSISTENCE
       // =========================================================================
-      const STORAGE_KEY = 'vendorra_state_v4';
+      const STORAGE_KEY = 'vendorra_state_v5';
 
       const SEED_USERS = [
         { id: 'u-buyer', name: 'Maya Santos', email: 'maya@vendorra.ph', role: 'buyer', location: 'Bacolod City, PH', joinedAt: '2026-10-12' },
@@ -308,6 +313,10 @@
           total: 3010,
           address: 'Brgy. Villamonte, Bacolod City, Negros Occidental',
           status: 'Shipped',
+          estimatedDelivery: 'Est. Tomorrow, 2:00 PM',
+          statusUpdatedAt: '2026-12-09T15:00:00Z',
+          autoAdvanceDisabled: true,
+          stockRestored: false,
           createdAt: '2026-12-09T11:25:00Z'
         }
       ];
@@ -342,11 +351,14 @@
 
       function createDefaultState() {
         const isWide = typeof window !== 'undefined' && window.innerWidth >= 768;
+        const isApk = typeof document !== 'undefined' && document.body && document.body.classList.contains('apk-mode');
         return {
-          page: isWide ? 'landing' : 'app', // 'landing' | 'login' | 'app'
+          page: isApk ? 'login' : 'landing', // 'landing' | 'login' | 'app'
           authTab: 'signin', // 'signin' | 'signup'
-          isAuthenticated: !isWide,
-          mode: isWide ? 'web' : 'mobile',
+          loginPrefillEmail: '',
+          loginPrefillPassword: '',
+          isAuthenticated: false,
+          mode: isWide && !isApk ? 'web' : 'mobile',
           activeTab: 'shop', // Role-scoped active tab
           adminCatalogFilter: 'all',
           currentUserId: 'u-buyer',
@@ -482,7 +494,7 @@
         async pushCart() {
           if (!this.connected || state.offlineMode) return;
           try {
-            if (!this.getToken()) await this.ensureAuthForCurrentUser();
+            if (state.isAuthenticated && !this.getToken()) await this.ensureAuthForCurrentUser();
             await this.request('/api/cart', {
               method: 'PUT',
               body: JSON.stringify({ items: state.cart })
@@ -510,7 +522,7 @@
             }
 
             // 2. Sync Cart (Cross-Device Web <-> Mobile Cart Sync!)
-            if (this.getToken()) {
+            if (state.isAuthenticated && this.getToken()) {
               try {
                 const cartData = await this.request('/api/cart');
                 if (Array.isArray(cartData.items)) {
@@ -529,7 +541,8 @@
                 try {
                   const ordData = await this.request('/api/orders/me');
                   if (Array.isArray(ordData.orders)) {
-                    const others = state.orders.filter(o => o.buyerId !== user.id);
+                    const fetchedIds = new Set(ordData.orders.map(o => o.id));
+                    const others = state.orders.filter(o => !fetchedIds.has(o.id) && o.buyerId !== user.id);
                     state.orders = [...ordData.orders, ...others];
                   }
                 } catch (err) {}
@@ -556,8 +569,13 @@
         startPolling() {
           if (this.pollTimer) clearInterval(this.pollTimer);
           this.pollTimer = setInterval(() => {
-            if (this.getBaseUrl() && !state.offlineMode && !state.activeModal && !cameraActive && state.activeTab !== 'seller-sell') {
+            if (this.getBaseUrl() && !state.offlineMode && !state.activeModal && !cameraActive && state.activeTab !== 'seller-sell' && state.page !== 'login') {
               this.pullAll(true);
+            } else if (!this.connected && !state.offlineMode && !state.activeModal && !cameraActive && state.activeTab !== 'seller-sell' && state.page !== 'login') {
+              if (advanceLocalDynamicOrders()) {
+                persistState();
+                render();
+              }
             }
           }, 5000);
         }
@@ -742,9 +760,34 @@
           Processing: 'bg-blue-100 text-blue-700',
           Shipped: 'bg-brand-100 text-brand-700',
           Delivered: 'bg-emerald-100 text-emerald-800',
+          'Return Requested': 'bg-rose-100 text-rose-800',
           Cancelled: 'bg-red-100 text-red-700'
         };
         return `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide ${map[status] || 'bg-stone-100 text-stone-700'}">${esc(status)}</span>`;
+      }
+
+      function renderOrderStepper(status) {
+        if (status === 'Cancelled') {
+          return `<div class="px-3 py-1.5 rounded-xl bg-red-50 border border-red-200 text-[11px] font-bold text-red-700">Order cancelled — stock restored.</div>`;
+        }
+        if (status === 'Return Requested') {
+          return `<div class="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-800">Return requested — awaiting Admin review.</div>`;
+        }
+        const steps = ['Pending', 'Processing', 'Shipped', 'Delivered'];
+        const activeIdx = Math.max(0, steps.indexOf(status));
+        return `
+          <div class="grid grid-cols-4 gap-1.5 pt-1">
+            ${steps.map((st, idx) => {
+              const done = idx <= activeIdx;
+              return `
+                <div class="space-y-1">
+                  <div class="h-1.5 rounded-full ${done ? 'bg-brand-600' : 'bg-stone-200'}"></div>
+                  <div class="text-[10px] font-bold truncate ${done ? 'text-brand-700' : 'text-ink-500'}">${st}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
       }
 
       // =========================================================================
@@ -833,6 +876,10 @@
           total,
           address: cleanAddr,
           status: 'Pending',
+          estimatedDelivery: 'Est. 1–2 days (Local Delivery)',
+          statusUpdatedAt: new Date().toISOString(),
+          autoAdvanceDisabled: false,
+          stockRestored: false,
           createdAt: new Date().toISOString()
         };
 
@@ -1043,14 +1090,168 @@
         render();
       }
 
+      function restoreOrderStockLocal(order) {
+        if (!order || order.stockRestored) return;
+        for (const it of order.items) {
+          const p = state.products.find(x => x.id === it.productId);
+          if (p) p.stock += it.qty;
+        }
+        order.stockRestored = true;
+      }
+
+      function advanceLocalDynamicOrders() {
+        const now = Date.now();
+        let changed = false;
+        for (const o of state.orders) {
+          if (o.autoAdvanceDisabled) continue;
+          if (o.status === 'Cancelled' || o.status === 'Delivered' || o.status === 'Return Requested') continue;
+          const createdMs = Date.parse(o.createdAt);
+          const updatedMs = Date.parse(o.statusUpdatedAt || o.createdAt);
+          if (!Number.isFinite(createdMs)) continue;
+          const elapsedTotal = (now - createdMs) / 1000;
+          const elapsedSinceUpdate = Number.isFinite(updatedMs) ? (now - updatedMs) / 1000 : elapsedTotal;
+
+          if (o.status === 'Pending' && elapsedTotal >= 15) {
+            o.status = 'Processing';
+            o.statusUpdatedAt = new Date(now).toISOString();
+            pushNotification(`Order ${o.id} Confirmed`, 'Stock verified. Seller is now preparing your order.', 'order');
+            changed = true;
+          } else if (o.status === 'Processing' && elapsedTotal >= 35) {
+            o.status = 'Shipped';
+            o.estimatedDelivery = o.estimatedDelivery || 'Est. Today, 2–4 hrs (Courier Dispatched)';
+            o.statusUpdatedAt = new Date(now).toISOString();
+            pushNotification(`Order ${o.id} Shipped`, `On the way! ETA: ${o.estimatedDelivery}.`, 'order');
+            changed = true;
+          } else if (o.status === 'Shipped' && elapsedTotal >= 60 && elapsedSinceUpdate >= 25) {
+            o.status = 'Delivered';
+            o.statusUpdatedAt = new Date(now).toISOString();
+            o.autoAdvanceDisabled = true;
+            pushNotification(`Order ${o.id} Delivered`, 'Order delivered! Tap Request Return if there is any issue.', 'order');
+            changed = true;
+          }
+        }
+        return changed;
+      }
+
+      function shipOrderWithEta(orderId, etaText) {
+        const o = state.orders.find(x => x.id === orderId);
+        const cleanEta = String(etaText || '').trim();
+        if (!o) return;
+        if (cleanEta.length < 2) { showToast('Enter a delivery ETA first.', 'error'); return; }
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/orders/${encodeURIComponent(orderId)}/ship`, {
+            method: 'PATCH', body: JSON.stringify({ estimatedDelivery: cleanEta })
+          }).then(res => {
+            if (res.order) Object.assign(o, res.order);
+            else { o.status = 'Shipped'; o.estimatedDelivery = cleanEta; o.statusUpdatedAt = new Date().toISOString(); }
+            state.activeModal = null;
+            persistState();
+            showToast(`Order ${o.id} shipped! ETA sent to buyer.`, 'success');
+            render();
+          }).catch(err => showToast(err.message || 'Could not ship order', 'error'));
+          return;
+        }
+        o.status = 'Shipped';
+        o.estimatedDelivery = cleanEta;
+        o.statusUpdatedAt = new Date().toISOString();
+        state.activeModal = null;
+        pushNotification(`Order ${o.id} Shipped`, `Seller dispatched your order. ETA: ${cleanEta}.`, 'order');
+        persistState();
+        showToast(`Order ${o.id} shipped! ETA: ${cleanEta}`, 'success');
+        render();
+      }
+
+      function cancelBuyerOrder(orderId) {
+        const o = state.orders.find(x => x.id === orderId);
+        if (!o) return;
+        if (o.status !== 'Pending' && o.status !== 'Processing') {
+          showToast('Already shipped — use Request Return instead.', 'warning');
+          return;
+        }
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/orders/${encodeURIComponent(orderId)}/cancel`, { method: 'PATCH' })
+            .then(res => {
+              if (res.order) Object.assign(o, res.order);
+              else { o.status = 'Cancelled'; o.autoAdvanceDisabled = true; }
+              restoreOrderStockLocal(o);
+              persistState();
+              showToast(`Order ${o.id} cancelled & stock restored.`, 'info');
+              render();
+            }).catch(err => showToast(err.message || 'Cancel failed', 'error'));
+          return;
+        }
+        o.status = 'Cancelled';
+        o.autoAdvanceDisabled = true;
+        o.statusUpdatedAt = new Date().toISOString();
+        restoreOrderStockLocal(o);
+        pushNotification(`Order ${o.id} Cancelled`, 'Buyer cancelled before shipment. Stock restored.', 'order');
+        persistState();
+        showToast(`Order ${o.id} cancelled & stock restored.`, 'info');
+        render();
+      }
+
+      function confirmOrderReceived(orderId) {
+        const o = state.orders.find(x => x.id === orderId);
+        if (!o) return;
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/orders/${encodeURIComponent(orderId)}/receive`, { method: 'PATCH' })
+            .then(res => {
+              if (res.order) Object.assign(o, res.order);
+              else { o.status = 'Delivered'; o.autoAdvanceDisabled = true; }
+              persistState();
+              showToast(`Order ${o.id} marked Delivered!`, 'success');
+              render();
+            }).catch(err => showToast(err.message || 'Could not confirm receipt', 'error'));
+          return;
+        }
+        o.status = 'Delivered';
+        o.autoAdvanceDisabled = true;
+        o.statusUpdatedAt = new Date().toISOString();
+        pushNotification(`Order ${o.id} Received`, 'Buyer confirmed delivery. Transaction completed!', 'order');
+        persistState();
+        showToast(`Order ${o.id} marked Delivered!`, 'success');
+        render();
+      }
+
+      function requestOrderReturn(orderId, reasonText) {
+        const o = state.orders.find(x => x.id === orderId);
+        if (!o) return;
+        const cleanReason = String(reasonText || '').trim() || 'Issue reported upon receiving';
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/orders/${encodeURIComponent(orderId)}/return`, {
+            method: 'PATCH', body: JSON.stringify({ reason: cleanReason })
+          }).then(res => {
+            if (res.order) Object.assign(o, res.order);
+            else { o.status = 'Return Requested'; o.returnReason = cleanReason; o.autoAdvanceDisabled = true; }
+            state.activeModal = null;
+            persistState();
+            showToast(`Return requested for ${o.id}. Admin notified.`, 'warning');
+            render();
+          }).catch(err => showToast(err.message || 'Return request failed', 'error'));
+          return;
+        }
+        o.status = 'Return Requested';
+        o.returnReason = cleanReason;
+        o.autoAdvanceDisabled = true;
+        o.statusUpdatedAt = new Date().toISOString();
+        state.activeModal = null;
+        pushNotification(`Return Requested: ${o.id}`, `${o.buyerName}: "${cleanReason}". Admin review needed.`, 'admin');
+        persistState();
+        showToast(`Return requested for ${o.id}. Admin notified.`, 'warning');
+        render();
+      }
+
       function updateOrderStatus(orderId, newStatus) {
         const o = state.orders.find(x => x.id === orderId);
         if (!o) return;
         if (CloudSync.connected) {
           CloudSync.request(`/api/admin/orders/${encodeURIComponent(orderId)}/status`, {
             method: 'PATCH', body: JSON.stringify({ status: newStatus })
-          }).then(() => {
-            o.status = newStatus;
+          }).then(res => {
+            if (res.order) Object.assign(o, res.order);
+            else o.status = newStatus;
+            o.autoAdvanceDisabled = true;
+            if (newStatus === 'Cancelled') restoreOrderStockLocal(o);
             persistState();
             showToast(`Order ${o.id} → ${newStatus} (synced)`, 'success');
             render();
@@ -1058,7 +1259,10 @@
           return;
         }
         o.status = newStatus;
-        pushNotification(`Order ${o.id} ${newStatus}`, `Fulfillment status updated to ${newStatus}.`, 'order');
+        o.autoAdvanceDisabled = true;
+        o.statusUpdatedAt = new Date().toISOString();
+        if (newStatus === 'Cancelled') restoreOrderStockLocal(o);
+        pushNotification(`Order ${o.id} ${newStatus}`, `Admin updated order status to ${newStatus}.`, 'order');
         persistState();
         showToast(`Order ${o.id} → ${newStatus}`, 'success');
         render();
@@ -1336,7 +1540,10 @@
         const myOrders = state.orders.filter(o => o.buyerId === user.id);
         return `
           <div class="${isMobile ? 'space-y-3' : 'max-w-3xl mx-auto space-y-4'}">
-            <h2 class="font-extrabold text-lg text-ink-900">My Orders (${myOrders.length})</h2>
+            <div class="flex items-center justify-between">
+              <h2 class="font-extrabold text-lg text-ink-900">My Orders (${myOrders.length})</h2>
+              <span class="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">Live Auto-Tracking</span>
+            </div>
             ${myOrders.length === 0 ? `
               <div class="bg-white rounded-3xl border border-stone-200/80 p-10 text-center space-y-2">
                 <i data-lucide="receipt" class="w-10 h-10 text-stone-300 mx-auto"></i>
@@ -1344,21 +1551,70 @@
                 <button type="button" data-action="set-tab" data-tab="shop" class="px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-bold">Explore Shop</button>
               </div>
             ` : myOrders.map(o => `
-              <div class="bg-white rounded-2xl border border-stone-200/80 p-4 space-y-2.5 shadow-xs">
-                <div class="flex items-center justify-between">
+              <div class="bg-white rounded-2xl border border-stone-200/80 p-4 space-y-3 shadow-xs">
+                <div class="flex items-center justify-between gap-2">
                   <div>
                     <span class="font-mono font-extrabold text-xs text-ink-900">${esc(o.id)}</span>
                     <span class="text-[11px] text-ink-500 ml-1.5">${new Date(o.createdAt).toLocaleDateString()}</span>
                   </div>
                   ${orderStatusPill(o.status)}
                 </div>
+
+                ${renderOrderStepper(o.status)}
+
+                ${o.estimatedDelivery && o.status !== 'Cancelled' && o.status !== 'Delivered' ? `
+                  <div class="flex items-center gap-2 px-3 py-2 rounded-xl bg-orange-50 border border-orange-200/70 text-xs text-brand-900">
+                    <i data-lucide="truck" class="w-4 h-4 text-brand-600 shrink-0"></i>
+                    <span><strong>Delivery ETA:</strong> ${esc(o.estimatedDelivery)}</span>
+                  </div>
+                ` : ''}
+
+                ${o.status === 'Return Requested' && o.returnReason ? `
+                  <div class="text-xs text-rose-800 bg-rose-50 px-3 py-2 rounded-xl border border-rose-200">
+                    <strong>Reason:</strong> ${esc(o.returnReason)}
+                  </div>
+                ` : ''}
+
                 <div class="space-y-1 text-xs text-ink-700">
                   ${o.items.map(it => `<div class="flex justify-between"><span>${it.qty}× ${esc(it.title)}</span><span class="font-bold">${formatPHP(it.price * it.qty)}</span></div>`).join('')}
                 </div>
+
                 <div class="pt-2 border-t border-stone-100 flex items-center justify-between text-xs">
                   <span class="text-ink-500 truncate max-w-[200px]">${esc(o.address)}</span>
                   <span class="font-extrabold text-brand-600">${formatPHP(o.total)}</span>
                 </div>
+
+                ${(o.status === 'Pending' || o.status === 'Processing') ? `
+                  <div class="pt-1 flex justify-end">
+                    <button type="button" data-action="buyer-cancel-order" data-id="${esc(o.id)}"
+                      class="px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-extrabold transition">
+                      Cancel Order
+                    </button>
+                  </div>
+                ` : ''}
+
+                ${o.status === 'Shipped' ? `
+                  <div class="pt-1 grid grid-cols-2 gap-2">
+                    <button type="button" data-action="buyer-receive-order" data-id="${esc(o.id)}"
+                      class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
+                      Order Received
+                    </button>
+                    <button type="button" data-action="open-return-modal" data-id="${esc(o.id)}"
+                      class="py-2.5 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold transition">
+                      Request Return
+                    </button>
+                  </div>
+                ` : ''}
+
+                ${o.status === 'Delivered' ? `
+                  <div class="pt-1 flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-bold text-emerald-700">✓ Completed</span>
+                    <button type="button" data-action="open-return-modal" data-id="${esc(o.id)}"
+                      class="px-3 py-1.5 rounded-xl border border-stone-200 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-ink-700 text-[11px] font-bold transition">
+                      Report Issue / Return
+                    </button>
+                  </div>
+                ` : ''}
               </div>
             `).join('')}
           </div>
@@ -1522,7 +1778,9 @@
       function renderSellerSales(user, isMobile) {
         const myProductIds = new Set(state.products.filter(p => p.sellerId === user.id).map(p => p.id));
         const sellerOrders = state.orders.filter(o => o.items.some(i => myProductIds.has(i.productId)));
-        const earnings = sellerOrders.reduce((sum, o) => sum + o.items.filter(i => myProductIds.has(i.productId)).reduce((s, i) => s + i.price * i.qty, 0), 0);
+        const earnings = sellerOrders
+          .filter(o => o.status !== 'Cancelled')
+          .reduce((sum, o) => sum + o.items.filter(i => myProductIds.has(i.productId)).reduce((s, i) => s + i.price * i.qty, 0), 0);
         return `
           <div class="${isMobile ? 'space-y-3' : 'max-w-3xl mx-auto space-y-4'}">
             <div class="bg-white rounded-2xl border border-stone-200/80 p-4 flex items-center justify-between">
@@ -1535,15 +1793,31 @@
             ${sellerOrders.length === 0 ? `
               <div class="bg-white rounded-2xl border border-stone-200/80 p-8 text-center text-xs text-ink-500">No buyer orders for your listings yet.</div>
             ` : sellerOrders.map(o => `
-              <div class="bg-white rounded-2xl border border-stone-200/80 p-4 space-y-2">
+              <div class="bg-white rounded-2xl border border-stone-200/80 p-4 space-y-2.5 shadow-xs">
                 <div class="flex items-center justify-between">
                   <span class="font-mono text-xs font-extrabold text-ink-900">${esc(o.id)}</span>
                   ${orderStatusPill(o.status)}
                 </div>
                 <div class="text-xs text-ink-700">Buyer: <strong>${esc(o.buyerName)}</strong> &middot; ${esc(o.address)}</div>
+                ${o.estimatedDelivery && o.status !== 'Cancelled' ? `
+                  <div class="text-[11px] font-bold text-brand-700 bg-orange-50 px-2.5 py-1.5 rounded-xl border border-orange-200/60">
+                    ETA: ${esc(o.estimatedDelivery)}
+                  </div>
+                ` : ''}
                 <div class="space-y-1 text-xs pt-1 border-t border-stone-100">
                   ${o.items.filter(i => myProductIds.has(i.productId)).map(i => `<div class="flex justify-between"><span>${i.qty}× ${esc(i.title)}</span><span class="font-bold text-emerald-700">${formatPHP(i.price * i.qty)}</span></div>`).join('')}
                 </div>
+                ${(o.status === 'Pending' || o.status === 'Processing') ? `
+                  <button type="button" data-action="open-ship-modal" data-id="${esc(o.id)}"
+                    class="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#C2410C] to-[#EA580C] hover:from-[#9A3412] hover:to-[#C2410C] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition">
+                    <i data-lucide="truck" class="w-4 h-4"></i> Ship Order &amp; Set ETA
+                  </button>
+                ` : ''}
+                ${o.status === 'Return Requested' ? `
+                  <div class="text-[11px] font-bold text-rose-700 bg-rose-50 px-3 py-2 rounded-xl border border-rose-200">
+                    Buyer requested return (${esc(o.returnReason || 'Issue reported')}) — Admin is reviewing.
+                  </div>
+                ` : ''}
               </div>
             `).join('')}
           </div>
@@ -1555,7 +1829,8 @@
         const gmv = state.orders.reduce((s, o) => s + (o.status !== 'Cancelled' ? o.total : 0), 0);
         const pending = state.products.filter(p => p.status === 'pending');
         const activeCount = state.products.filter(p => p.status === 'approved').length;
-        const statuses = ['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'];
+        const statuses = ['Pending', 'Processing', 'Shipped', 'Delivered', 'Return Requested', 'Cancelled'];
+        const returnOrders = state.orders.filter(o => o.status === 'Return Requested');
 
         return `
           <div class="${isMobile ? 'space-y-3.5' : 'max-w-5xl mx-auto space-y-5'}">
@@ -1637,21 +1912,51 @@
             ` : ''}
 
             ${tab === 'admin-orders' ? `
-              <div class="space-y-2.5">
-                <h3 class="font-extrabold text-sm text-ink-900">All Orders (${state.orders.length})</h3>
-                ${state.orders.map(o => `
-                  <div class="bg-white rounded-2xl border border-stone-200/80 p-3.5 space-y-2.5">
-                    <div class="flex items-center justify-between">
-                      <span class="font-mono text-xs font-extrabold text-ink-900">${esc(o.id)}</span>
-                      <span class="text-xs font-extrabold text-brand-600">${formatPHP(o.total)}</span>
-                    </div>
-                    <div class="text-xs text-ink-500">Buyer: <strong class="text-ink-900">${esc(o.buyerName)}</strong> &middot; ${esc(o.address)}</div>
-                    <select data-action="admin-order-status" data-id="${esc(o.id)}"
-                      class="w-full px-3 py-2.5 rounded-xl border border-stone-200 bg-ink-50 text-xs font-extrabold text-ink-900">
-                      ${statuses.map(st => `<option value="${st}" ${o.status === st ? 'selected' : ''}>Fulfillment Status: ${st}</option>`).join('')}
-                    </select>
+              <div class="space-y-4">
+                ${returnOrders.length > 0 ? `
+                  <div class="space-y-2.5">
+                    <h3 class="font-extrabold text-sm text-rose-700">Return &amp; Dispute Requests (${returnOrders.length})</h3>
+                    ${returnOrders.map(o => `
+                      <div class="bg-rose-50 rounded-2xl border border-rose-200 p-4 space-y-2.5">
+                        <div class="flex items-center justify-between">
+                          <span class="font-mono text-xs font-extrabold text-ink-900">${esc(o.id)}</span>
+                          <span class="text-xs font-extrabold text-rose-700">${formatPHP(o.total)}</span>
+                        </div>
+                        <div class="text-xs text-ink-700">Buyer: <strong>${esc(o.buyerName)}</strong> &middot; Reason: <em>${esc(o.returnReason || 'Issue reported')}</em></div>
+                        <div class="grid grid-cols-2 gap-2 pt-1">
+                          <button type="button" data-action="admin-approve-return" data-id="${esc(o.id)}"
+                            class="py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold">Approve Return &amp; Restock</button>
+                          <button type="button" data-action="admin-reject-return" data-id="${esc(o.id)}"
+                            class="py-2 rounded-xl bg-white border border-stone-200 text-ink-800 text-xs font-extrabold">Reject (Keep Delivered)</button>
+                        </div>
+                      </div>
+                    `).join('')}
                   </div>
-                `).join('')}
+                ` : ''}
+
+                <div class="space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <h3 class="font-extrabold text-sm text-ink-900">All Orders (${state.orders.length})</h3>
+                    <span class="text-[11px] font-semibold text-ink-500">Auto-managed · Admin override available</span>
+                  </div>
+                  ${state.orders.map(o => `
+                    <div class="bg-white rounded-2xl border border-stone-200/80 p-3.5 space-y-2.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                          <span class="font-mono text-xs font-extrabold text-ink-900">${esc(o.id)}</span>
+                          ${orderStatusPill(o.status)}
+                        </div>
+                        <span class="text-xs font-extrabold text-brand-600">${formatPHP(o.total)}</span>
+                      </div>
+                      <div class="text-xs text-ink-500">Buyer: <strong class="text-ink-900">${esc(o.buyerName)}</strong> &middot; ${esc(o.address)}</div>
+                      ${o.estimatedDelivery ? `<div class="text-[11px] text-ink-600"><strong>ETA:</strong> ${esc(o.estimatedDelivery)}</div>` : ''}
+                      <select data-action="admin-order-status" data-id="${esc(o.id)}"
+                        class="w-full px-3 py-2 rounded-xl border border-stone-200 bg-ink-50 text-xs font-bold text-ink-900">
+                        ${statuses.map(st => `<option value="${st}" ${o.status === st ? 'selected' : ''}>Admin Override: ${st}</option>`).join('')}
+                      </select>
+                    </div>
+                  `).join('')}
+                </div>
               </div>
             ` : ''}
 
@@ -1811,10 +2116,57 @@
 
       function renderLandingPage() {
         const featured = state.products.filter(p => p.status === 'approved').slice(0, 4);
+        const authedUser = state.isAuthenticated ? getCurrentUser() : null;
         return `
-          <div class="bg-[#FFFBF7] text-[#161210]">
+          <div class="min-h-screen bg-[#FFFBF7] text-[#161210] flex flex-col">
+            <!-- Dedicated Public Landing Navbar (No App Controls) -->
+            <header class="sticky top-0 z-30 bg-[#FFFBF7]/95 backdrop-blur border-b border-stone-200/70">
+              <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+                <button type="button" data-action="go-landing" class="flex items-center gap-2.5 text-left shrink-0">
+                  <div class="w-9 h-9 rounded-2xl bg-gradient-to-br from-[#FF6B26] to-[#D9410C] p-1.5 flex items-center justify-center shadow-sm">
+                    <svg viewBox="0 0 64 64" class="w-full h-full" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                      <path d="M22 23a10 10 0 0 1 20 0" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+                      <rect x="14" y="22" width="36" height="30" rx="7" fill="#FFFFFF"/>
+                      <path d="M24 31l8 13 8-13" fill="none" stroke="#EA580C" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </div>
+                  <div class="leading-tight">
+                    <div class="font-extrabold text-lg tracking-tight text-[#161210]">Vendorra</div>
+                    <div class="text-[11px] font-semibold text-[#EA580C] hidden sm:block">Local Marketplace</div>
+                  </div>
+                </button>
+
+                <nav class="hidden md:flex items-center gap-7 text-sm font-semibold text-ink-700">
+                  <a href="#landing-preview" class="hover:text-[#EA580C] transition">Live Listings</a>
+                  <a href="#landing-roles" class="hover:text-[#EA580C] transition">For Buyers, Sellers &amp; Admins</a>
+                </nav>
+
+                <div class="flex items-center gap-2 sm:gap-2.5">
+                  ${authedUser ? `
+                    <button type="button" data-action="go-workspace"
+                      class="px-4 py-2 rounded-xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] text-white text-xs sm:text-sm font-extrabold shadow-xs hover:opacity-95 transition">
+                      Open ${esc(authedUser.role.toUpperCase())} Workspace
+                    </button>
+                    <button type="button" data-action="sign-out"
+                      class="px-3.5 py-2 rounded-xl border border-stone-200 bg-white text-xs sm:text-sm font-bold text-ink-700 hover:bg-stone-50 transition">
+                      Sign Out
+                    </button>
+                  ` : `
+                    <button type="button" data-action="go-login" data-authtab="signin"
+                      class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-[#161210] hover:bg-orange-50 hover:text-[#EA580C] transition">
+                      Log In
+                    </button>
+                    <button type="button" data-action="go-login" data-authtab="signup"
+                      class="px-4 py-2 rounded-xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white text-xs sm:text-sm font-extrabold shadow-sm transition">
+                      Create Account
+                    </button>
+                  `}
+                </div>
+              </div>
+            </header>
+
             <!-- Hero Section -->
-            <section class="max-w-7xl mx-auto px-4 sm:px-6 pt-10 pb-14 lg:pt-16 lg:pb-20">
+            <section id="landing-preview" class="max-w-7xl mx-auto px-4 sm:px-6 pt-10 pb-14 lg:pt-16 lg:pb-20 w-full">
               <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
                 <div class="lg:col-span-6 space-y-6">
                   <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-orange-100 text-[#C2410C] text-xs font-extrabold">
@@ -1825,7 +2177,7 @@
                     Buy &amp; sell locally with <span class="text-transparent bg-clip-text bg-gradient-to-r from-[#FF5A1F] to-[#C2410C]">Vendorra.</span>
                   </h1>
                   <p class="text-base sm:text-lg text-ink-700 leading-relaxed max-w-xl">
-                    List items in seconds from your phone with camera upload and GPS tagging, scan product QR codes in person, and manage everything from one real-time Web &amp; Admin console.
+                    List items in seconds from your phone with camera upload and GPS tagging, scan product QR codes in person, and manage everything from role-tailored Buyer, Seller, and Admin workspaces.
                   </p>
                   <div class="flex flex-wrap items-center gap-3 pt-1">
                     <button type="button" data-action="go-login" data-authtab="signin"
@@ -1837,19 +2189,15 @@
                       class="px-6 py-3.5 rounded-2xl bg-white border border-stone-200 hover:border-orange-300 text-[#161210] font-extrabold text-sm shadow-xs transition">
                       Create Free Account
                     </button>
-                    <button type="button" data-action="enter-app-guest"
-                      class="px-4 py-3.5 rounded-2xl text-sm font-bold text-[#EA580C] hover:bg-orange-50 transition">
-                      Browse Marketplace
-                    </button>
                   </div>
                   <div class="flex flex-wrap items-center gap-6 pt-3 text-xs font-semibold text-ink-500">
                     <span class="flex items-center gap-1.5"><i data-lucide="check-circle-2" class="w-4 h-4 text-[#EA580C]"></i> 0% Listing Fees</span>
                     <span class="flex items-center gap-1.5"><i data-lucide="check-circle-2" class="w-4 h-4 text-[#EA580C]"></i> Live QR &amp; Cart Sync</span>
-                    <span class="flex items-center gap-1.5"><i data-lucide="check-circle-2" class="w-4 h-4 text-[#EA580C]"></i> Admin Moderation</span>
+                    <span class="flex items-center gap-1.5"><i data-lucide="check-circle-2" class="w-4 h-4 text-[#EA580C]"></i> Dedicated Role Portals</span>
                   </div>
                 </div>
 
-                <!-- Live Marketplace Preview Grid -->
+                <!-- Live Marketplace Preview Grid (Sign-in Required to Shop) -->
                 <div class="lg:col-span-6">
                   <div class="bg-white rounded-3xl border border-orange-100 p-4 sm:p-5 shadow-xl shadow-orange-950/5 space-y-4">
                     <div class="flex items-center justify-between">
@@ -1858,7 +2206,7 @@
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                       ${featured.map(p => `
-                        <button type="button" data-action="enter-app-guest" class="text-left group rounded-2xl border border-stone-200/80 overflow-hidden bg-[#FFFBF7] hover:border-orange-300 transition">
+                        <button type="button" data-action="landing-item-auth" class="text-left group rounded-2xl border border-stone-200/80 overflow-hidden bg-[#FFFBF7] hover:border-orange-300 transition">
                           <div class="aspect-[4/3] overflow-hidden bg-ink-100">
                             <img src="${esc(p.image)}" alt="${esc(p.title)}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
                           </div>
@@ -1869,51 +2217,69 @@
                         </button>
                       `).join('')}
                     </div>
+                    <div class="text-center text-[11px] font-semibold text-ink-500 pt-1">
+                      Sign in as a Buyer, Seller, or Admin to interact with listings and orders.
+                    </div>
                   </div>
                 </div>
               </div>
             </section>
 
-            <!-- Built for Every Role -->
-            <section class="bg-white border-y border-stone-200/70 py-14">
+            <!-- Dedicated Portal Per Role -->
+            <section id="landing-roles" class="bg-white border-y border-stone-200/70 py-14 w-full">
               <div class="max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
                 <div class="text-center max-w-2xl mx-auto space-y-2">
-                  <span class="text-xs font-extrabold uppercase tracking-wider text-[#EA580C]">One Platform, Three Tailored Views</span>
-                  <h2 class="text-2xl sm:text-3xl font-extrabold text-[#161210]">Designed for Buyers, Sellers, and Admins</h2>
+                  <span class="text-xs font-extrabold uppercase tracking-wider text-[#EA580C]">One Platform, Three Dedicated Workspaces</span>
+                  <h2 class="text-2xl sm:text-3xl font-extrabold text-[#161210]">Every user logs into their own tailored page</h2>
                 </div>
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-                  <div class="rounded-3xl border border-orange-200/80 bg-[#FFFBF7] p-6 space-y-3">
-                    <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#FF5A1F] to-[#EA580C] text-white flex items-center justify-center"><i data-lucide="shopping-bag" class="w-5 h-5"></i></div>
-                    <h3 class="font-extrabold text-base text-[#161210]">Buyers</h3>
-                    <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Search nearby deals with GPS filtering, scan seller QR tags with your phone camera, and keep your cart synced across Web and Android.</p>
+                  <div class="rounded-3xl border border-orange-200/80 bg-[#FFFBF7] p-6 flex flex-col justify-between gap-4">
+                    <div class="space-y-3">
+                      <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#FF5A1F] to-[#EA580C] text-white flex items-center justify-center"><i data-lucide="shopping-bag" class="w-5 h-5"></i></div>
+                      <h3 class="font-extrabold text-base text-[#161210]">Buyer Marketplace</h3>
+                      <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Browse nearby listings with GPS filtering, scan seller QR tags with your phone camera, and sync your cart across Web and Android.</p>
+                    </div>
+                    <button type="button" data-action="go-login-role" data-role="buyer" class="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#EA580C] hover:underline">
+                      <span>Sign in as Buyer</span> <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+                    </button>
                   </div>
-                  <div class="rounded-3xl border border-amber-200/80 bg-[#FFFBF7] p-6 space-y-3">
-                    <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#9A3412] to-[#C2410C] text-white flex items-center justify-center"><i data-lucide="camera" class="w-5 h-5"></i></div>
-                    <h3 class="font-extrabold text-base text-[#161210]">Sellers</h3>
-                    <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Open Seller Studio to snap product photos, auto-tag pickup locations via GPS, generate scannable QR codes, and track store sales.</p>
+                  <div class="rounded-3xl border border-amber-200/80 bg-[#FFFBF7] p-6 flex flex-col justify-between gap-4">
+                    <div class="space-y-3">
+                      <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#9A3412] to-[#C2410C] text-white flex items-center justify-center"><i data-lucide="camera" class="w-5 h-5"></i></div>
+                      <h3 class="font-extrabold text-base text-[#161210]">Seller Studio</h3>
+                      <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Snap product photos, auto-tag pickup locations via GPS, generate scannable QR codes, and manage inventory and sales.</p>
+                    </div>
+                    <button type="button" data-action="go-login-role" data-role="seller" class="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#9A3412] hover:underline">
+                      <span>Sign in as Seller</span> <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+                    </button>
                   </div>
-                  <div class="rounded-3xl border border-stone-300/80 bg-[#FFFBF7] p-6 space-y-3">
-                    <div class="w-11 h-11 rounded-2xl bg-[#161210] text-orange-400 flex items-center justify-center"><i data-lucide="shield-check" class="w-5 h-5"></i></div>
-                    <h3 class="font-extrabold text-base text-[#161210]">Admins</h3>
-                    <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Approve or reject new listings in one tap, monitor total GMV, update order fulfillment statuses, and oversee registered accounts.</p>
+                  <div class="rounded-3xl border border-stone-300/80 bg-[#FFFBF7] p-6 flex flex-col justify-between gap-4">
+                    <div class="space-y-3">
+                      <div class="w-11 h-11 rounded-2xl bg-[#161210] text-orange-400 flex items-center justify-center"><i data-lucide="shield-check" class="w-5 h-5"></i></div>
+                      <h3 class="font-extrabold text-base text-[#161210]">Admin Console</h3>
+                      <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Approve or reject new listings in one tap, monitor total GMV, update order fulfillment statuses, and oversee registered users.</p>
+                    </div>
+                    <button type="button" data-action="go-login-role" data-role="admin" class="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#161210] hover:underline">
+                      <span>Sign in as Admin</span> <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+                    </button>
                   </div>
                 </div>
               </div>
             </section>
 
             <!-- CTA Banner -->
-            <section class="max-w-7xl mx-auto px-4 sm:px-6 py-12">
+            <section class="max-w-7xl mx-auto px-4 sm:px-6 py-12 w-full">
               <div class="rounded-3xl bg-gradient-to-r from-[#161210] via-[#29211C] to-[#9A3412] text-white p-8 sm:p-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-lg">
                 <div class="space-y-1.5 max-w-xl">
-                  <h2 class="text-2xl font-extrabold">Ready to explore Vendorra?</h2>
-                  <p class="text-sm text-orange-100/90">Sign in with your account or jump right in with our demo Buyer, Seller, and Admin accounts.</p>
+                  <h2 class="text-2xl font-extrabold">Ready to get started?</h2>
+                  <p class="text-sm text-orange-100/90">Log in to access your Buyer Marketplace, Seller Studio, or Admin Console.</p>
                 </div>
                 <div class="flex flex-wrap gap-3 shrink-0">
                   <button type="button" data-action="go-login" data-authtab="signin" class="px-6 py-3 rounded-2xl bg-[#FF5A1F] hover:bg-[#EA580C] text-white font-extrabold text-sm transition">
-                    Sign In Now
+                    Log In Now
                   </button>
-                  <button type="button" data-action="open-mobile-demo" class="px-5 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white font-bold text-sm transition flex items-center gap-2">
-                    <i data-lucide="smartphone" class="w-4 h-4"></i> Preview Mobile App
+                  <button type="button" data-action="go-login" data-authtab="signup" class="px-5 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white font-bold text-sm transition">
+                    Create Account
                   </button>
                 </div>
               </div>
@@ -1924,100 +2290,128 @@
 
       function renderLoginPage() {
         const isSignUp = state.authTab === 'signup';
+        const isApk = document.body.classList.contains('apk-mode');
+        const preEmail = state.loginPrefillEmail || '';
+        const prePass = state.loginPrefillPassword || '';
         return `
-          <div class="min-h-[calc(100vh-120px)] flex items-center justify-center px-4 py-10 bg-[#FFFBF7]">
-            <div class="w-full max-w-4xl bg-white rounded-3xl border border-stone-200/80 shadow-xl shadow-orange-950/5 overflow-hidden grid grid-cols-1 md:grid-cols-12">
-              <!-- Left Brand Panel -->
-              <div class="md:col-span-5 bg-gradient-to-br from-[#FF5A1F] via-[#EA580C] to-[#9A3412] text-white p-8 flex flex-col justify-between gap-8">
-                <div class="space-y-4">
-                  <button type="button" data-action="go-landing" class="inline-flex items-center gap-2 text-xs font-bold text-orange-100 hover:text-white">
-                    <i data-lucide="arrow-left" class="w-4 h-4"></i> Back to Home
+          <div class="min-h-[100dvh] flex flex-col bg-[#FFFBF7] overflow-y-auto">
+            <!-- Dedicated Minimal Auth Navbar -->
+            <header class="w-full px-4 sm:px-6 h-16 flex items-center justify-between max-w-5xl mx-auto shrink-0">
+              <button type="button" data-action="${isApk ? 'go-login' : 'go-landing'}" class="flex items-center gap-2.5 text-left">
+                <div class="w-9 h-9 rounded-2xl bg-gradient-to-br from-[#FF6B26] to-[#D9410C] p-1.5 flex items-center justify-center shadow-sm">
+                  <svg viewBox="0 0 64 64" class="w-full h-full" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                    <path d="M22 23a10 10 0 0 1 20 0" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+                    <rect x="14" y="22" width="36" height="30" rx="7" fill="#FFFFFF"/>
+                    <path d="M24 31l8 13 8-13" fill="none" stroke="#EA580C" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </div>
+                <span class="font-extrabold text-lg tracking-tight text-[#161210]">Vendorra</span>
+              </button>
+              <div class="flex items-center gap-2">
+                ${!isApk ? `
+                  <button type="button" data-action="go-landing" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-ink-700 hover:bg-orange-50 hover:text-[#EA580C] transition">
+                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Back to Home
                   </button>
-                  <div class="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur p-2.5 flex items-center justify-center border border-white/25">
-                    <svg viewBox="0 0 64 64" class="w-full h-full" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                      <path d="M22 23a10 10 0 0 1 20 0" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
-                      <rect x="14" y="22" width="36" height="30" rx="7" fill="#FFFFFF"/>
-                      <path d="M24 31l8 13 8-13" fill="none" stroke="#EA580C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                  </div>
-                  <h1 class="text-2xl font-extrabold tracking-tight">Welcome to Vendorra</h1>
-                  <p class="text-xs sm:text-sm text-orange-50/90 leading-relaxed">
-                    Sign in to sync your cart, listings, QR codes, and orders seamlessly between the Web App and your Android mobile app.
-                  </p>
-                </div>
-                <div class="space-y-2 text-xs text-orange-100/90">
-                  <div class="font-extrabold uppercase tracking-wider text-[10px] text-orange-200">Quick Demo Credentials</div>
-                  <div>Buyer: <span class="font-mono text-white">maya@vendorra.ph</span> / <span class="font-mono">password123</span></div>
-                  <div>Seller: <span class="font-mono text-white">carlo@vendorra.ph</span> / <span class="font-mono">password123</span></div>
-                  <div>Admin: <span class="font-mono text-white">admin@vendorra.ph</span> / <span class="font-mono">admin123</span></div>
-                </div>
-              </div>
-
-              <!-- Right Auth Form Panel -->
-              <div class="md:col-span-7 p-6 sm:p-8 space-y-6">
-                <!-- Sign In / Sign Up Switcher -->
-                <div class="grid grid-cols-2 bg-ink-100 p-1 rounded-2xl">
-                  <button type="button" data-action="set-auth-tab" data-authtab="signin"
-                    class="py-2 rounded-xl text-xs font-extrabold transition ${!isSignUp ? 'bg-white text-[#161210] shadow-xs' : 'text-ink-500'}">Sign In</button>
-                  <button type="button" data-action="set-auth-tab" data-authtab="signup"
-                    class="py-2 rounded-xl text-xs font-extrabold transition ${isSignUp ? 'bg-white text-[#161210] shadow-xs' : 'text-ink-500'}">Create Account</button>
-                </div>
-
-                ${!isSignUp ? `
-                  <form id="page-login-form" class="space-y-4">
-                    <div>
-                      <label class="block text-xs font-bold text-ink-700 mb-1" for="login-email">Email Address</label>
-                      <input id="login-email" type="email" required value="maya@vendorra.ph" placeholder="you@vendorra.ph"
-                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
-                    </div>
-                    <div>
-                      <label class="block text-xs font-bold text-ink-700 mb-1" for="login-password">Password</label>
-                      <input id="login-password" type="password" required value="password123" placeholder="••••••••"
-                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
-                    </div>
-                    <button type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white font-extrabold text-sm shadow-sm transition">
-                      Sign In to Marketplace
-                    </button>
-                  </form>
                 ` : `
-                  <form id="page-register-form" class="space-y-3.5">
-                    <div>
-                      <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-name">Full Name</label>
-                      <input id="page-reg-name" type="text" required placeholder="e.g. Juan Dela Cruz"
-                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                  <button type="button" data-action="open-cloud-sync" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-stone-200 bg-white text-ink-700">
+                    <span>${CloudSync.connected ? '☁ Live' : '☁ Server'}</span>
+                  </button>
+                `}
+              </div>
+            </header>
+
+            <!-- Auth Card -->
+            <div class="flex-1 flex items-center justify-center px-4 py-6 sm:py-10">
+              <div class="w-full max-w-4xl bg-white rounded-3xl border border-stone-200/80 shadow-xl shadow-orange-950/5 overflow-hidden grid grid-cols-1 md:grid-cols-12">
+                <!-- Left Brand Panel -->
+                <div class="md:col-span-5 bg-gradient-to-br from-[#FF5A1F] via-[#EA580C] to-[#9A3412] text-white p-6 sm:p-8 flex flex-col justify-between gap-6">
+                  <div class="space-y-4">
+                    <div class="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur p-2 flex items-center justify-center border border-white/25">
+                      <svg viewBox="0 0 64 64" class="w-full h-full" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                        <path d="M22 23a10 10 0 0 1 20 0" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+                        <rect x="14" y="22" width="36" height="30" rx="7" fill="#FFFFFF"/>
+                        <path d="M24 31l8 13 8-13" fill="none" stroke="#EA580C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
                     </div>
-                    <div>
-                      <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-email">Email Address</label>
-                      <input id="page-reg-email" type="email" required placeholder="you@example.com"
-                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
-                    </div>
-                    <div class="grid grid-cols-2 gap-2.5">
+                    <h1 class="text-2xl font-extrabold tracking-tight">${isSignUp ? 'Join Vendorra' : 'Sign in to Vendorra'}</h1>
+                    <p class="text-xs sm:text-sm text-orange-50/90 leading-relaxed">
+                      Log in to open your dedicated Buyer Marketplace, Seller Studio, or Admin Console with real-time Web &amp; Android sync.
+                    </p>
+                  </div>
+                  <div class="space-y-1.5 text-xs text-orange-100/90 bg-black/15 rounded-2xl p-3.5">
+                    <div class="font-extrabold uppercase tracking-wider text-[10px] text-orange-200 mb-1">Demo Accounts</div>
+                    <div>Buyer: <span class="font-mono text-white">maya@vendorra.ph</span> / <span class="font-mono">password123</span></div>
+                    <div>Seller: <span class="font-mono text-white">carlo@vendorra.ph</span> / <span class="font-mono">password123</span></div>
+                    <div>Admin: <span class="font-mono text-white">admin@vendorra.ph</span> / <span class="font-mono">admin123</span></div>
+                  </div>
+                </div>
+
+                <!-- Right Auth Form Panel -->
+                <div class="md:col-span-7 p-6 sm:p-8 space-y-6">
+                  <!-- Sign In / Sign Up Switcher -->
+                  <div class="grid grid-cols-2 bg-ink-100 p-1 rounded-2xl">
+                    <button type="button" data-action="set-auth-tab" data-authtab="signin"
+                      class="py-2 rounded-xl text-xs font-extrabold transition ${!isSignUp ? 'bg-white text-[#161210] shadow-xs' : 'text-ink-500'}">Sign In</button>
+                    <button type="button" data-action="set-auth-tab" data-authtab="signup"
+                      class="py-2 rounded-xl text-xs font-extrabold transition ${isSignUp ? 'bg-white text-[#161210] shadow-xs' : 'text-ink-500'}">Create Account</button>
+                  </div>
+
+                  ${!isSignUp ? `
+                    <form id="page-login-form" class="space-y-4">
                       <div>
-                        <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-password">Password</label>
-                        <input id="page-reg-password" type="password" required minlength="6" placeholder="Min 6 chars"
+                        <label class="block text-xs font-bold text-ink-700 mb-1" for="login-email">Email Address</label>
+                        <input id="login-email" type="email" required value="${esc(preEmail)}" placeholder="you@vendorra.ph" autocomplete="email"
                           class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
                       </div>
                       <div>
-                        <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-role">Account Role</label>
-                        <select id="page-reg-role" class="w-full px-3 py-2.5 rounded-xl border border-stone-200 text-sm bg-white font-bold">
-                          <option value="buyer">Buyer</option>
-                          <option value="seller">Seller</option>
-                        </select>
+                        <label class="block text-xs font-bold text-ink-700 mb-1" for="login-password">Password</label>
+                        <input id="login-password" type="password" required value="${esc(prePass)}" placeholder="Enter your password" autocomplete="current-password"
+                          class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
                       </div>
-                    </div>
-                    <button type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] text-white font-extrabold text-sm shadow-sm transition">
-                      Create Account &amp; Continue
-                    </button>
-                  </form>
-                `}
+                      <button type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white font-extrabold text-sm shadow-sm transition">
+                        Sign In
+                      </button>
+                    </form>
+                  ` : `
+                    <form id="page-register-form" class="space-y-3.5">
+                      <div>
+                        <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-name">Full Name</label>
+                        <input id="page-reg-name" type="text" required placeholder="e.g. Juan Dela Cruz"
+                          class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-email">Email Address</label>
+                        <input id="page-reg-email" type="email" required placeholder="you@example.com"
+                          class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                      </div>
+                      <div class="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-password">Password</label>
+                          <input id="page-reg-password" type="password" required minlength="6" placeholder="Min 6 chars"
+                            class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                        </div>
+                        <div>
+                          <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-role">Account Role</label>
+                          <select id="page-reg-role" class="w-full px-3 py-2.5 rounded-xl border border-stone-200 text-sm bg-white font-bold">
+                            <option value="buyer">Buyer</option>
+                            <option value="seller">Seller</option>
+                          </select>
+                        </div>
+                      </div>
+                      <button type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] text-white font-extrabold text-sm shadow-sm transition">
+                        Create Account &amp; Enter
+                      </button>
+                    </form>
+                  `}
 
-                <!-- Instant One-Click Demo Role Access -->
-                <div class="pt-4 border-t border-stone-100 space-y-2.5">
-                  <div class="text-[11px] font-extrabold uppercase tracking-wider text-ink-500 text-center">Or Instant Demo Access</div>
-                  <div class="grid grid-cols-3 gap-2">
-                    <button type="button" data-action="demo-login" data-userid="u-buyer" class="py-2 px-2 rounded-xl border border-orange-200 bg-orange-50 text-[#C2410C] text-xs font-extrabold hover:bg-orange-100 transition">Buyer</button>
-                    <button type="button" data-action="demo-login" data-userid="u-seller" class="py-2 px-2 rounded-xl border border-amber-200 bg-amber-50 text-[#9A3412] text-xs font-extrabold hover:bg-amber-100 transition">Seller</button>
-                    <button type="button" data-action="demo-login" data-userid="u-admin" class="py-2 px-2 rounded-xl bg-[#161210] text-orange-300 text-xs font-extrabold hover:bg-stone-800 transition">Admin</button>
+                  <!-- Instant One-Click Demo Role Sign-In -->
+                  <div class="pt-4 border-t border-stone-100 space-y-2.5">
+                    <div class="text-[11px] font-extrabold uppercase tracking-wider text-ink-500 text-center">Or 1-Click Demo Sign-In</div>
+                    <div class="grid grid-cols-3 gap-2">
+                      <button type="button" data-action="demo-login" data-userid="u-buyer" class="py-2.5 px-2 rounded-xl border border-orange-200 bg-orange-50 text-[#C2410C] text-xs font-extrabold hover:bg-orange-100 transition">Buyer</button>
+                      <button type="button" data-action="demo-login" data-userid="u-seller" class="py-2.5 px-2 rounded-xl border border-amber-200 bg-amber-50 text-[#9A3412] text-xs font-extrabold hover:bg-amber-100 transition">Seller</button>
+                      <button type="button" data-action="demo-login" data-userid="u-admin" class="py-2.5 px-2 rounded-xl bg-[#161210] text-orange-300 text-xs font-extrabold hover:bg-stone-800 transition">Admin</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2133,7 +2527,56 @@
       // =========================================================================
       // 7. MODALS & HEADER UPDATE
       // =========================================================================
+      function syncRouteUrl() {
+        try {
+          const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+          if (!isHttp || window.self !== window.top) return;
+          let targetPath = '/';
+          if (state.isAuthenticated && state.page === 'app') {
+            targetPath = '/' + getCurrentUser().role;
+          } else if (state.page === 'login') {
+            targetPath = '/login';
+          }
+          if (window.location.pathname !== targetPath) {
+            window.history.replaceState(null, '', targetPath);
+          }
+        } catch (e) {}
+      }
+
+      function applyInitialRoute() {
+        const isApk = document.body.classList.contains('apk-mode');
+        const path = (window.location.pathname || '/').toLowerCase();
+        if (isApk) {
+          state.mode = 'mobile';
+          state.page = state.isAuthenticated ? 'app' : 'login';
+          return;
+        }
+        if (path === '/login' || path === '/register') {
+          state.page = 'login';
+          state.authTab = path === '/register' ? 'signup' : 'signin';
+        } else if (path === '/buyer' || path === '/seller' || path === '/admin') {
+          if (state.isAuthenticated) {
+            state.page = 'app';
+          } else {
+            state.page = 'login';
+          }
+        } else if (path === '/' && !state.isAuthenticated) {
+          state.page = 'landing';
+        }
+      }
+
       function updateHeader() {
+        const headerEl = document.getElementById('global-header');
+        const footerEl = document.getElementById('global-footer');
+        const syncBannerEl = document.getElementById('sync-banner');
+        const isApk = document.body.classList.contains('apk-mode');
+        const showAppChrome = state.isAuthenticated && state.page === 'app' && !isApk;
+
+        if (headerEl) headerEl.classList.toggle('hidden', !showAppChrome);
+        if (footerEl) footerEl.classList.toggle('hidden', isApk || state.page === 'login');
+        if (syncBannerEl && !showAppChrome) syncBannerEl.classList.add('hidden');
+        if (!showAppChrome) return;
+
         const user = getCurrentUser();
         const theme = getRoleTheme(user.role);
         const unreadNotifs = state.notifications.filter(n => !n.read).length;
@@ -2327,6 +2770,64 @@
               </form>
             </div>
           `;
+        } else if (type === 'ship-order') {
+          const o = state.orders.find(x => x.id === payload);
+          if (!o) { state.activeModal = null; renderModal(); return; }
+          const presets = ['Today, 2–4 hrs', 'Tomorrow (1 day)', '2–3 Days', 'Meetup Today 5:00 PM'];
+          root.innerHTML = `
+            <div class="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-base text-ink-900">Ship Order &amp; Set ETA</h3>
+                <button type="button" data-action="close-modal" class="p-1.5 rounded-xl hover:bg-ink-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+              </div>
+              <div class="text-xs text-ink-600 bg-ink-50 p-3 rounded-2xl">
+                <strong class="font-mono text-ink-900">${esc(o.id)}</strong> &middot; Buyer: <strong>${esc(o.buyerName)}</strong><br/>
+                Destination: ${esc(o.address)}
+              </div>
+              <form id="ship-order-form" data-id="${esc(o.id)}" class="space-y-3">
+                <div>
+                  <div class="text-xs font-bold text-ink-700 mb-1.5">Quick ETA Presets</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${presets.map(pr => `<button type="button" data-action="fill-eta" data-eta="${esc(pr)}" class="px-2.5 py-1.5 rounded-xl bg-orange-50 border border-orange-200 text-brand-700 text-[11px] font-bold hover:bg-orange-100">${esc(pr)}</button>`).join('')}
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-ink-700 mb-1" for="ship-eta-input">Estimated Delivery (ETA) *</label>
+                  <input id="ship-eta-input" type="text" required value="${esc(o.estimatedDelivery || 'Tomorrow (1 day)')}" placeholder="e.g. Today, 4:00 PM"
+                    class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                </div>
+                <button type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-[#C2410C] to-[#EA580C] text-white font-extrabold text-sm">
+                  Confirm Shipment &amp; Notify Buyer
+                </button>
+              </form>
+            </div>
+          `;
+        } else if (type === 'return-order') {
+          const o = state.orders.find(x => x.id === payload);
+          if (!o) { state.activeModal = null; renderModal(); return; }
+          const reasons = ['Item damaged or defective', 'Wrong item received', 'Refused upon delivery'];
+          root.innerHTML = `
+            <div class="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-base text-ink-900">Request Return / Refund</h3>
+                <button type="button" data-action="close-modal" class="p-1.5 rounded-xl hover:bg-ink-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+              </div>
+              <p class="text-xs text-ink-600">Since order <strong class="font-mono text-ink-900">${esc(o.id)}</strong> is already shipped or delivered, your return request will be sent to Admin for review and stock refund.</p>
+              <form id="return-order-form" data-id="${esc(o.id)}" class="space-y-3">
+                <div class="flex flex-wrap gap-1.5">
+                  ${reasons.map(r => `<button type="button" data-action="fill-return-reason" data-reason="${esc(r)}" class="px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold hover:bg-rose-100">${esc(r)}</button>`).join('')}
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-ink-700 mb-1" for="return-reason-input">Reason *</label>
+                  <input id="return-reason-input" type="text" required placeholder="Describe the issue with the order..."
+                    class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500" />
+                </div>
+                <button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-sm">
+                  Submit Return Request
+                </button>
+              </form>
+            </div>
+          `;
         } else if (type === 'notifications') {
           root.innerHTML = `
             <div class="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-3 shadow-2xl max-h-[80vh] overflow-y-auto">
@@ -2354,16 +2855,25 @@
       // 8. RENDER & EVENTS
       // =========================================================================
       function render() {
+        const isApk = document.body.classList.contains('apk-mode');
+        // Strict Auth Guard: unauthenticated users cannot view Buyer/Seller/Admin pages
+        if (!state.isAuthenticated) {
+          if (isApk) {
+            state.page = 'login';
+          } else if (state.page !== 'landing' && state.page !== 'login') {
+            state.page = 'login';
+          }
+        }
         ensureValidTabForRole();
         updateHeader();
+        syncRouteUrl();
         const root = document.getElementById('app-root');
-        const isApk = document.body.classList.contains('apk-mode');
-        if (!isApk && state.page === 'landing') {
+        if (state.page === 'landing' && !isApk) {
           root.innerHTML = renderLandingPage();
-        } else if (!isApk && state.page === 'login') {
+        } else if (state.page === 'login' || !state.isAuthenticated) {
           root.innerHTML = renderLoginPage();
         } else {
-          root.innerHTML = state.mode === 'mobile' ? renderMobileShell() : renderWebShell();
+          root.innerHTML = (isApk || state.mode === 'mobile') ? renderMobileShell() : renderWebShell();
         }
         renderModal();
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -2394,32 +2904,46 @@
           state.page = 'landing';
           persistState();
           render();
+        } else if (action === 'go-workspace') {
+          if (state.isAuthenticated) {
+            state.page = 'app';
+            state.activeTab = getRoleTheme(getCurrentUser().role).defaultTab;
+          } else {
+            state.page = 'login';
+          }
+          persistState();
+          render();
         } else if (action === 'go-login') {
           state.page = 'login';
           state.authTab = el.getAttribute('data-authtab') || 'signin';
+          state.loginPrefillEmail = '';
+          state.loginPrefillPassword = '';
+          persistState();
+          render();
+        } else if (action === 'go-login-role') {
+          const r = el.getAttribute('data-role') || 'buyer';
+          const roleEmails = { buyer: 'maya@vendorra.ph', seller: 'carlo@vendorra.ph', admin: 'admin@vendorra.ph' };
+          state.page = 'login';
+          state.authTab = 'signin';
+          state.loginPrefillEmail = roleEmails[r] || '';
+          state.loginPrefillPassword = DEMO_PASSWORDS[roleEmails[r]] || '';
+          persistState();
+          render();
+        } else if (action === 'landing-item-auth') {
+          state.page = 'login';
+          state.authTab = 'signin';
+          showToast('Please sign in to view item details and shop on Vendorra.', 'info');
           persistState();
           render();
         } else if (action === 'set-auth-tab') {
           state.authTab = el.getAttribute('data-authtab') || 'signin';
           render();
-        } else if (action === 'enter-app-guest') {
-          state.page = 'app';
-          state.isAuthenticated = true;
-          state.mode = 'web';
-          state.activeTab = getRoleTheme(getCurrentUser().role).defaultTab;
-          persistState();
-          render();
-        } else if (action === 'open-mobile-demo') {
-          state.page = 'app';
-          state.isAuthenticated = true;
-          state.mode = 'mobile';
-          state.activeTab = getRoleTheme(getCurrentUser().role).defaultTab;
-          persistState();
-          render();
         } else if (action === 'demo-login') {
           state.currentUserId = el.getAttribute('data-userid');
           state.isAuthenticated = true;
           state.page = 'app';
+          state.loginPrefillEmail = '';
+          state.loginPrefillPassword = '';
           const switched = getCurrentUser();
           state.activeTab = getRoleTheme(switched.role).defaultTab;
           persistState();
@@ -2429,16 +2953,23 @@
           showToast(`Signed in as ${switched.name} (${switched.role.toUpperCase()})`, 'success');
           render();
         } else if (action === 'sign-out') {
+          stopCameraScanner();
           state.isAuthenticated = false;
-          state.page = 'landing';
+          state.activeModal = null;
+          state.page = document.body.classList.contains('apk-mode') ? 'login' : 'landing';
           CloudSync.setToken('');
           persistState();
           showToast('Signed out of Vendorra.', 'info');
           render();
         } else if (action === 'set-mode') {
+          if (!state.isAuthenticated) {
+            state.page = 'login';
+            showToast('Please sign in first.', 'info');
+            render();
+            return;
+          }
           state.mode = el.getAttribute('data-mode');
           state.page = 'app';
-          state.isAuthenticated = true;
           persistState();
           render();
         } else if (action === 'set-tab') {
@@ -2530,6 +3061,26 @@
         } else if (action === 'close-modal') {
           state.activeModal = null;
           render();
+        } else if (action === 'open-ship-modal') {
+          state.activeModal = { type: 'ship-order', payload: el.getAttribute('data-id') };
+          render();
+        } else if (action === 'fill-eta') {
+          const inp = document.getElementById('ship-eta-input');
+          if (inp) inp.value = el.getAttribute('data-eta') || '';
+        } else if (action === 'buyer-cancel-order') {
+          cancelBuyerOrder(el.getAttribute('data-id'));
+        } else if (action === 'buyer-receive-order') {
+          confirmOrderReceived(el.getAttribute('data-id'));
+        } else if (action === 'open-return-modal') {
+          state.activeModal = { type: 'return-order', payload: el.getAttribute('data-id') };
+          render();
+        } else if (action === 'fill-return-reason') {
+          const inp = document.getElementById('return-reason-input');
+          if (inp) inp.value = el.getAttribute('data-reason') || '';
+        } else if (action === 'admin-approve-return') {
+          updateOrderStatus(el.getAttribute('data-id'), 'Cancelled');
+        } else if (action === 'admin-reject-return') {
+          updateOrderStatus(el.getAttribute('data-id'), 'Delivered');
         } else if (action === 'admin-approve') {
           moderateProduct(el.getAttribute('data-id'), 'approved');
         } else if (action === 'admin-reject') {
@@ -2641,6 +3192,14 @@
           finishReg({ id: 'u-' + Date.now(), name, email, role, location: state.userLocationLabel, joinedAt: new Date().toISOString().slice(0, 10) });
           return;
         }
+        if (formId === 'ship-order-form') {
+          shipOrderWithEta(e.target.getAttribute('data-id'), document.getElementById('ship-eta-input')?.value);
+          return;
+        }
+        if (formId === 'return-order-form') {
+          requestOrderReturn(e.target.getAttribute('data-id'), document.getElementById('return-reason-input')?.value);
+          return;
+        }
         if (formId === 'sell-item-form') createListing(state.sellDraft);
         else if (formId === 'checkout-form') executeCheckout(document.getElementById('checkout-address')?.value);
         else if (formId === 'qr-scan-form') scanQrCodeValue(document.getElementById('qr-code-input')?.value);
@@ -2667,6 +3226,7 @@
         }
       });
 
+      applyInitialRoute();
       render();
       if (CloudSync.getBaseUrl()) CloudSync.pullAll(true);
       CloudSync.startPolling();

@@ -136,6 +136,10 @@ function buildSeedData(): DatabaseSchema {
         total: 3010,
         address: 'Brgy. Villamonte, Bacolod City, Negros Occidental',
         status: 'Shipped',
+        estimatedDelivery: 'Est. Tomorrow, 2:00 PM',
+        statusUpdatedAt: '2026-12-09T15:00:00Z',
+        autoAdvanceDisabled: true,
+        stockRestored: false,
         createdAt: '2026-12-09T11:25:00Z'
       }
     ],
@@ -254,8 +258,77 @@ class VendorraStore {
     return false;
   }
 
+  advanceDynamicOrders(): boolean {
+    const now = Date.now();
+    let changed = false;
+
+    for (const o of this.data.orders) {
+      if (o.autoAdvanceDisabled) continue;
+      if (o.status === 'Cancelled' || o.status === 'Delivered' || o.status === 'Return Requested') continue;
+
+      const createdMs = Date.parse(o.createdAt);
+      const updatedMs = Date.parse(o.statusUpdatedAt || o.createdAt);
+      if (!Number.isFinite(createdMs)) continue;
+
+      const elapsedTotal = (now - createdMs) / 1000;
+      const elapsedSinceUpdate = Number.isFinite(updatedMs) ? (now - updatedMs) / 1000 : elapsedTotal;
+
+      if (o.status === 'Pending' && elapsedTotal >= 15) {
+        o.status = 'Processing';
+        o.statusUpdatedAt = new Date(now).toISOString();
+        this.data.notifications.unshift({
+          id: `n-${now}-${Math.floor(Math.random() * 1000)}`,
+          userId: o.buyerId,
+          title: `Order ${o.id} Confirmed`,
+          body: 'Payment & stock verified. Seller is now preparing your order.',
+          type: 'order',
+          read: false,
+          createdAt: o.statusUpdatedAt
+        });
+        changed = true;
+      } else if (o.status === 'Processing' && elapsedTotal >= 35) {
+        o.status = 'Shipped';
+        o.estimatedDelivery = o.estimatedDelivery || 'Est. Today, 2–4 hrs (Courier Dispatched)';
+        o.statusUpdatedAt = new Date(now).toISOString();
+        this.data.notifications.unshift({
+          id: `n-${now}-${Math.floor(Math.random() * 1000)}`,
+          userId: o.buyerId,
+          title: `Order ${o.id} Shipped`,
+          body: `Your package is on the way! ETA: ${o.estimatedDelivery}.`,
+          type: 'order',
+          read: false,
+          createdAt: o.statusUpdatedAt
+        });
+        changed = true;
+      } else if (o.status === 'Shipped' && elapsedTotal >= 60 && elapsedSinceUpdate >= 25) {
+        o.status = 'Delivered';
+        o.statusUpdatedAt = new Date(now).toISOString();
+        o.autoAdvanceDisabled = true;
+        this.data.notifications.unshift({
+          id: `n-${now}-${Math.floor(Math.random() * 1000)}`,
+          userId: o.buyerId,
+          title: `Order ${o.id} Delivered`,
+          body: 'Order marked as delivered. You can still request a return if needed.',
+          type: 'order',
+          read: false,
+          createdAt: o.statusUpdatedAt
+        });
+        changed = true;
+      }
+    }
+
+    if (changed) this.persist();
+    return changed;
+  }
+
   getOrders(): Order[] {
+    this.advanceDynamicOrders();
     return this.data.orders;
+  }
+
+  getOrderById(orderId: string): Order | undefined {
+    this.advanceDynamicOrders();
+    return this.data.orders.find(x => x.id === orderId);
   }
 
   addOrder(order: Order): Order {
@@ -272,10 +345,35 @@ class VendorraStore {
     }
   }
 
+  restoreOrderStock(order: Order): void {
+    if (order.stockRestored) return;
+    for (const item of order.items) {
+      const p = this.getProductById(item.productId);
+      if (p) {
+        p.stock += item.qty;
+      }
+    }
+    order.stockRestored = true;
+    this.persist();
+  }
+
+  updateOrder(orderId: string, patch: Partial<Order>): Order | undefined {
+    const o = this.data.orders.find(x => x.id === orderId);
+    if (!o) return undefined;
+    Object.assign(o, patch);
+    this.persist();
+    return o;
+  }
+
   updateOrderStatus(orderId: string, status: Order['status']): Order | undefined {
     const o = this.data.orders.find(x => x.id === orderId);
     if (!o) return undefined;
     o.status = status;
+    o.statusUpdatedAt = new Date().toISOString();
+    o.autoAdvanceDisabled = true;
+    if (status === 'Cancelled') {
+      this.restoreOrderStock(o);
+    }
     this.persist();
     return o;
   }

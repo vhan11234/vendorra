@@ -2,7 +2,13 @@ import { z } from 'zod';
 
 export type UserRole = 'buyer' | 'seller' | 'user' | 'admin';
 export type ProductStatus = 'pending' | 'approved' | 'rejected';
-export type OrderStatus = 'Pending' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
+export type OrderStatus =
+  | 'Pending'
+  | 'Processing'
+  | 'Shipped'
+  | 'Delivered'
+  | 'Return Requested'
+  | 'Cancelled';
 
 export interface User {
   id: string;
@@ -51,6 +57,11 @@ export interface Order {
   total: number;
   address: string;
   status: OrderStatus;
+  estimatedDelivery?: string;
+  statusUpdatedAt?: string;
+  returnReason?: string;
+  autoAdvanceDisabled?: boolean;
+  stockRestored?: boolean;
   createdAt: string;
 }
 
@@ -108,10 +119,18 @@ export const CreateOrderSchema = z.object({
   ).min(1, 'Order must contain at least one item')
 });
 
+export const ShipOrderSchema = z.object({
+  estimatedDelivery: z.string().trim().min(2, 'Delivery ETA is required').max(120)
+});
+
+export const ReturnOrderSchema = z.object({
+  reason: z.string().trim().min(2).max(240).optional().default('Item issue reported upon receiving')
+});
+
 export const ModerateProductSchema = z.object({
   status: z.enum(['approved', 'rejected', 'pending'])
 });
 
 export const UpdateOrderStatusSchema = z.object({
-  status: z.enum(['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'])
+  status: z.enum(['Pending', 'Processing', 'Shipped', 'Delivered', 'Return Requested', 'Cancelled'])
 });
