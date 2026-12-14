@@ -86,6 +86,13 @@
 
       <!-- Right Controls -->
       <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <!-- Cloud Backend Sync Button -->
+        <button type="button" id="btn-cloud-sync" data-action="open-cloud-sync" title="Configure Live Cloud Backend Sync"
+          class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-white text-stone-700 hover:bg-brand-50 hover:border-brand-300 transition">
+          <i data-lucide="cloud" class="w-3.5 h-3.5 text-brand-600"></i>
+          <span id="cloud-btn-label" class="hidden sm:inline">Local Demo</span>
+        </button>
+
         <!-- Offline Mode Simulator Toggle -->
         <button type="button" id="btn-offline-toggle" data-action="toggle-offline" title="Toggle Offline Mode (Mobile Sync Test)"
           class="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition">
@@ -163,11 +170,11 @@
       // =========================================================================
       // 1. INITIAL SEED DATA & STORAGE ENGINE
       // =========================================================================
-      const STORAGE_KEY = 'vendorra_state_v1';
+      const STORAGE_KEY = 'vendorra_state_v2';
 
       const SEED_USERS = [
-        { id: 'u-buyer', name: 'Maya Santos', email: 'maya@vendorra.ph', role: 'user', location: 'Bacolod City, PH', joinedAt: '2026-10-12' },
-        { id: 'u-seller', name: 'Carlo Reyes', email: 'carlo@vendorra.ph', role: 'user', location: 'Iloilo City, PH', joinedAt: '2026-10-18' },
+        { id: 'u-buyer', name: 'Maya Santos', email: 'maya@vendorra.ph', role: 'buyer', location: 'Bacolod City, PH', joinedAt: '2026-10-12' },
+        { id: 'u-seller', name: 'Carlo Reyes', email: 'carlo@vendorra.ph', role: 'seller', location: 'Iloilo City, PH', joinedAt: '2026-10-18' },
         { id: 'u-admin', name: 'Alex Cruz', email: 'admin@vendorra.ph', role: 'admin', location: 'Bacolod City, PH', joinedAt: '2026-09-01' }
       ];
 
@@ -352,6 +359,154 @@
           // Storage full or restricted in sandbox — safe in-memory fallback
         }
       }
+
+      // =========================================================================
+      // 1B. TWO-WAY CLOUD SYNC ENGINE (WEB <-> RENDER/REPLIT API <-> ANDROID APK)
+      // =========================================================================
+      const CLOUD_URL_KEY = 'vendorra_cloud_api_url';
+      const CLOUD_TOKEN_KEY = 'vendorra_cloud_token';
+      const DEMO_PASSWORDS = {
+        'maya@vendorra.ph': 'password123',
+        'carlo@vendorra.ph': 'password123',
+        'admin@vendorra.ph': 'admin123'
+      };
+      const SEED_IMAGE_MAP = Object.fromEntries(SEED_PRODUCTS.map(p => [p.id, p.image]));
+
+      const CloudSync = {
+        connected: false,
+        lastError: '',
+        pollTimer: null,
+        getBaseUrl() {
+          try {
+            const saved = localStorage.getItem(CLOUD_URL_KEY);
+            if (saved) return saved.trim().replace(/\/+$/, '');
+          } catch (e) {}
+          // Auto-use same origin when served from a deployed Render/Replit HTTPS server (outside sandboxed iframe)
+          try {
+            if (window.location.protocol === 'https:' && window.self === window.top) {
+              return window.location.origin;
+            }
+          } catch (e) {}
+          return '';
+        },
+        setBaseUrl(url) {
+          const clean = String(url || '').trim().replace(/\/+$/, '');
+          try {
+            if (clean) localStorage.setItem(CLOUD_URL_KEY, clean);
+            else localStorage.removeItem(CLOUD_URL_KEY);
+            localStorage.removeItem(CLOUD_TOKEN_KEY);
+          } catch (e) {}
+          this.connected = false;
+          this.lastError = '';
+          return clean;
+        },
+        getToken() {
+          try { return localStorage.getItem(CLOUD_TOKEN_KEY) || ''; } catch (e) { return ''; }
+        },
+        setToken(tok) {
+          try {
+            if (tok) localStorage.setItem(CLOUD_TOKEN_KEY, tok);
+            else localStorage.removeItem(CLOUD_TOKEN_KEY);
+          } catch (e) {}
+        },
+        async request(path, options) {
+          const base = this.getBaseUrl();
+          if (!base) throw new Error('No cloud URL configured');
+          const headers = Object.assign({ 'Content-Type': 'application/json' }, (options && options.headers) || {});
+          const tok = this.getToken();
+          if (tok) headers['Authorization'] = 'Bearer ' + tok;
+          const res = await fetch(base + path, Object.assign({}, options || {}, { headers }));
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          return data;
+        },
+        async ensureAuthForCurrentUser() {
+          const base = this.getBaseUrl();
+          if (!base) return false;
+          const user = getCurrentUser();
+          const pwd = DEMO_PASSWORDS[user.email];
+          if (!pwd) return Boolean(this.getToken());
+          try {
+            const data = await this.request('/api/auth/login', {
+              method: 'POST',
+              body: JSON.stringify({ email: user.email, password: pwd })
+            });
+            if (data.token) {
+              this.setToken(data.token);
+              return true;
+            }
+          } catch (e) {
+            this.lastError = e.message;
+          }
+          return false;
+        },
+        async pullAll(silent) {
+          const base = this.getBaseUrl();
+          if (!base || state.offlineMode) return false;
+          try {
+            await this.request('/api/health');
+            this.connected = true;
+            this.lastError = '';
+
+            if (!this.getToken()) {
+              await this.ensureAuthForCurrentUser();
+            }
+
+            const prodData = await this.request('/api/products?status=all');
+            if (Array.isArray(prodData.products)) {
+              const existingMap = new Map(state.products.map(p => [p.id, p]));
+              state.products = prodData.products.map(p => ({
+                ...p,
+                image: p.image || (existingMap.get(p.id) && existingMap.get(p.id).image) || SEED_IMAGE_MAP[p.id] || SEED_IMAGE_MAP['p-1004']
+              }));
+            }
+
+            const user = getCurrentUser();
+            if (this.getToken()) {
+              if (user.role === 'admin') {
+                try {
+                  const adminData = await this.request('/api/admin/overview');
+                  if (Array.isArray(adminData.orders)) state.orders = adminData.orders;
+                  if (Array.isArray(adminData.users)) state.users = adminData.users;
+                } catch (err) {}
+              } else {
+                try {
+                  const ordData = await this.request('/api/orders/me');
+                  if (Array.isArray(ordData.orders)) {
+                    const others = state.orders.filter(o => o.buyerId !== user.id);
+                    state.orders = [...ordData.orders, ...others];
+                  }
+                } catch (err) {}
+              }
+            }
+
+            try {
+              const notifData = await this.request('/api/notifications');
+              if (Array.isArray(notifData.notifications)) {
+                state.notifications = notifData.notifications;
+              }
+            } catch (err) {}
+
+            persistState();
+            render();
+            return true;
+          } catch (e) {
+            this.connected = false;
+            this.lastError = e.message || 'Cloud unreachable';
+            if (!silent) showToast('Cloud sync failed: ' + this.lastError, 'warning');
+            updateHeader();
+            return false;
+          }
+        },
+        startPolling() {
+          if (this.pollTimer) clearInterval(this.pollTimer);
+          this.pollTimer = setInterval(() => {
+            if (this.getBaseUrl() && !state.offlineMode && !state.activeModal) {
+              this.pullAll(true);
+            }
+          }, 6000);
+        }
+      };
 
       // =========================================================================
       // 2. HELPERS & SECURITY (XSS-SAFE ESCAPING, FORMATTING, QR SVG)
@@ -586,7 +741,35 @@
           return;
         }
 
-        // Apply immediately
+        // If connected to Cloud API, push order to server
+        if (CloudSync.connected) {
+          CloudSync.request('/api/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              address: cleanAddr,
+              items: lines.map(l => ({ productId: l.product.id, qty: l.qty }))
+            })
+          }).then(res => {
+            if (res.order) {
+              state.orders.unshift(res.order);
+              for (const line of lines) {
+                line.product.stock = Math.max(0, line.product.stock - line.qty);
+              }
+              state.cart = [];
+              state.activeModal = null;
+              persistState();
+              showToast(`Order ${res.order.id} synced to cloud!`, 'success');
+              if (state.mode === 'web') state.webTab = 'orders';
+              if (state.mode === 'mobile') state.mobileTab = user.role === 'buyer' ? 'orders' : 'profile';
+              render();
+            }
+          }).catch(err => {
+            showToast('Cloud order failed: ' + err.message, 'error');
+          });
+          return;
+        }
+
+        // Local/Demo fallback
         for (const line of lines) {
           line.product.stock = Math.max(0, line.product.stock - line.qty);
         }
@@ -597,7 +780,7 @@
         persistState();
         showToast(`Order ${orderObj.id} placed successfully!`, 'success');
         if (state.mode === 'web') state.webTab = 'orders';
-        if (state.mode === 'mobile') state.mobileTab = 'profile';
+        if (state.mode === 'mobile') state.mobileTab = user.role === 'buyer' ? 'orders' : 'profile';
         render();
       }
 
@@ -652,6 +835,38 @@
           return true;
         }
 
+        if (CloudSync.connected) {
+          CloudSync.request('/api/products', {
+            method: 'POST',
+            body: JSON.stringify({
+              title,
+              price,
+              category,
+              condition,
+              stock,
+              location,
+              description,
+              image: formValues.imageDataUrl || ''
+            })
+          }).then(res => {
+            if (res.product) {
+              const saved = Object.assign({}, res.product, {
+                image: res.product.image || newProduct.image
+              });
+              state.products.unshift(saved);
+              resetSellDraft();
+              persistState();
+              showToast(`"${title}" synced to cloud (${saved.status})!`, 'success');
+              if (state.mode === 'web') state.webTab = 'my-listings';
+              if (state.mode === 'mobile') state.mobileTab = user.role === 'seller' ? 'seller' : 'profile';
+              render();
+            }
+          }).catch(err => {
+            showToast('Cloud listing error: ' + err.message, 'error');
+          });
+          return true;
+        }
+
         state.products.unshift(newProduct);
         resetSellDraft();
         if (newProduct.status === 'pending') {
@@ -663,7 +878,7 @@
         }
         persistState();
         if (state.mode === 'web') state.webTab = 'my-listings';
-        if (state.mode === 'mobile') state.mobileTab = 'profile';
+        if (state.mode === 'mobile') state.mobileTab = user.role === 'seller' ? 'seller' : 'profile';
         render();
         return true;
       }
@@ -681,14 +896,55 @@
         };
       }
 
-      function flushOfflineQueue() {
-        if (!state.offlineQueue.length) return;
+      async function flushOfflineQueue() {
+        if (!state.offlineQueue.length) {
+          if (CloudSync.getBaseUrl()) await CloudSync.pullAll(true);
+          return;
+        }
+        const queueCopy = [...state.offlineQueue];
+        state.offlineQueue = [];
         let syncedCount = 0;
-        for (const op of state.offlineQueue) {
+        const useCloud = Boolean(CloudSync.getBaseUrl());
+
+        for (const op of queueCopy) {
           if (op.type === 'CREATE_PRODUCT') {
+            if (useCloud) {
+              try {
+                const res = await CloudSync.request('/api/products', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    title: op.payload.title,
+                    price: op.payload.price,
+                    category: op.payload.category,
+                    condition: op.payload.condition,
+                    stock: op.payload.stock,
+                    location: op.payload.location,
+                    description: op.payload.description,
+                    image: op.payload.image && op.payload.image.startsWith('data:') ? op.payload.image : ''
+                  })
+                });
+                if (res.product) state.products.unshift(Object.assign({}, res.product, { image: res.product.image || op.payload.image }));
+                syncedCount++;
+                continue;
+              } catch (e) {}
+            }
             state.products.unshift(op.payload);
             syncedCount++;
           } else if (op.type === 'CHECKOUT') {
+            if (useCloud) {
+              try {
+                const res = await CloudSync.request('/api/orders', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    address: op.payload.address,
+                    items: op.payload.items.map(i => ({ productId: i.productId, qty: i.qty }))
+                  })
+                });
+                if (res.order) state.orders.unshift(res.order);
+                syncedCount++;
+                continue;
+              } catch (e) {}
+            }
             for (const item of op.payload.items) {
               const p = state.products.find(x => x.id === item.productId);
               if (p) p.stock = Math.max(0, p.stock - item.qty);
@@ -697,14 +953,28 @@
             syncedCount++;
           }
         }
-        state.offlineQueue = [];
         pushNotification('Offline Sync Complete', `Synced ${syncedCount} queued action(s) to Vendorra.`, 'info');
         showToast(`Synced ${syncedCount} offline action(s)!`, 'success');
+        if (useCloud) await CloudSync.pullAll(true);
+        persistState();
+        render();
       }
 
       function moderateProduct(productId, status) {
         const p = state.products.find(x => x.id === productId);
         if (!p) return;
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/admin/products/${encodeURIComponent(productId)}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status })
+          }).then(() => {
+            p.status = status;
+            persistState();
+            showToast(`Cloud updated: "${p.title}" ${status}.`, status === 'approved' ? 'success' : 'warning');
+            render();
+          }).catch(err => showToast('Cloud moderation failed: ' + err.message, 'error'));
+          return;
+        }
         p.status = status;
         pushNotification(
           status === 'approved' ? 'Listing Approved' : 'Listing Rejected',
@@ -719,6 +989,18 @@
       function deleteProduct(productId) {
         const p = state.products.find(x => x.id === productId);
         if (!p) return;
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/products/${encodeURIComponent(productId)}`, {
+            method: 'DELETE'
+          }).then(() => {
+            state.products = state.products.filter(x => x.id !== productId);
+            state.cart = state.cart.filter(c => c.productId !== productId);
+            persistState();
+            showToast(`Deleted "${p.title}" from cloud.`, 'info');
+            render();
+          }).catch(err => showToast('Cloud delete failed: ' + err.message, 'error'));
+          return;
+        }
         state.products = state.products.filter(x => x.id !== productId);
         state.cart = state.cart.filter(c => c.productId !== productId);
         persistState();
@@ -729,6 +1011,18 @@
       function updateOrderStatus(orderId, newStatus) {
         const o = state.orders.find(x => x.id === orderId);
         if (!o) return;
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/admin/orders/${encodeURIComponent(orderId)}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: newStatus })
+          }).then(() => {
+            o.status = newStatus;
+            persistState();
+            showToast(`Cloud updated: Order ${o.id} → ${newStatus}.`, 'success');
+            render();
+          }).catch(err => showToast('Cloud order update failed: ' + err.message, 'error'));
+          return;
+        }
         o.status = newStatus;
         pushNotification(`Order ${o.id} Updated`, `Status changed to ${newStatus}.`, 'order');
         persistState();
@@ -852,10 +1146,12 @@
         document.getElementById('user-avatar-initials').textContent = getInitials(user.name);
         document.getElementById('user-header-name').textContent = user.name;
         const rolePill = document.getElementById('user-role-pill');
-        rolePill.textContent = user.role === 'admin' ? 'Admin' : 'User';
+        rolePill.textContent = user.role.toUpperCase();
         rolePill.className = user.role === 'admin'
           ? 'text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-stone-900 text-brand-300 hidden lg:inline'
-          : 'text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-100 text-brand-700 hidden lg:inline';
+          : user.role === 'seller'
+            ? 'text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 hidden lg:inline'
+            : 'text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-brand-100 text-brand-700 hidden lg:inline';
 
         // Offline Toggle & Banner
         const offBtn = document.getElementById('btn-offline-toggle');
@@ -877,8 +1173,19 @@
           offDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
           offLbl.textContent = 'Online';
           syncBanner.classList.add('hidden');
-          syncIndicator.textContent = 'Web ↔ Mobile ↔ Admin Synced';
+          syncIndicator.textContent = CloudSync.connected ? 'Cloud API Live-Synced (Web ↔ APK)' : 'Local Demo Synced';
           syncIndicator.className = 'text-emerald-600 font-medium';
+        }
+        const cloudBtn = document.getElementById('btn-cloud-sync');
+        const cloudLbl = document.getElementById('cloud-btn-label');
+        if (cloudBtn && cloudLbl) {
+          if (CloudSync.connected) {
+            cloudLbl.textContent = 'Cloud Live';
+            cloudBtn.className = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition';
+          } else {
+            cloudLbl.textContent = CloudSync.getBaseUrl() ? 'Syncing...' : 'Cloud Sync';
+            cloudBtn.className = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-white text-stone-700 hover:bg-brand-50 hover:border-brand-300 transition';
+          }
         }
       }
 
@@ -1235,26 +1542,41 @@
                 ${state.mobileTab === 'home' ? renderMobileHome(products) : ''}
                 ${state.mobileTab === 'scan' ? renderMobileQrScanner() : ''}
                 ${state.mobileTab === 'sell' ? renderSellForm(true) : ''}
+                ${state.mobileTab === 'seller' ? renderMobileSellerHub(user) : ''}
+                ${state.mobileTab.startsWith('admin') ? renderMobileAdmin(user, state.mobileTab) : ''}
+                ${state.mobileTab === 'orders' ? renderMobileOrders(user) : ''}
                 ${state.mobileTab === 'cart' ? renderMobileCart() : ''}
                 ${state.mobileTab === 'profile' ? renderMobileProfile(user) : ''}
               </div>
 
-              <!-- Bottom Mobile Tab Bar -->
+              <!-- Role-Aware Bottom Mobile Tab Bar -->
               <nav aria-label="Mobile navigation" class="bg-white border-t border-stone-200 px-2 py-2 grid grid-cols-5 gap-1 shrink-0">
-                ${[
+                ${(user.role === 'admin' ? [
+                  { id: 'admin-overview', label: 'Overview', icon: 'layout-dashboard' },
+                  { id: 'admin-listings', label: 'Listings', icon: 'clipboard-check', badge: state.products.filter(p => p.status === 'pending').length },
+                  { id: 'admin-orders', label: 'Orders', icon: 'truck' },
+                  { id: 'admin-users', label: 'Users', icon: 'users' },
+                  { id: 'profile', label: 'Account', icon: 'user' }
+                ] : user.role === 'seller' ? [
+                  { id: 'seller', label: 'Seller Hub', icon: 'package' },
+                  { id: 'sell', label: 'Sell +', icon: 'plus-circle' },
+                  { id: 'home', label: 'Shop', icon: 'store' },
+                  { id: 'scan', label: 'Scan QR', icon: 'scan-line' },
+                  { id: 'profile', label: 'Account', icon: 'user' }
+                ] : [
                   { id: 'home', label: 'Shop', icon: 'home' },
                   { id: 'scan', label: 'Scan QR', icon: 'scan-line' },
-                  { id: 'sell', label: 'Sell', icon: 'plus-circle' },
                   { id: 'cart', label: 'Cart', icon: 'shopping-cart', badge: cartCount },
+                  { id: 'orders', label: 'Orders', icon: 'receipt' },
                   { id: 'profile', label: 'Account', icon: 'user' }
-                ].map(t => `
+                ]).map(t => `
                   <button type="button" data-action="set-mobile-tab" data-tab="${t.id}"
                     class="relative flex flex-col items-center justify-center py-1 rounded-xl transition ${
                       state.mobileTab === t.id ? 'text-brand-600 bg-brand-50 font-bold' : 'text-stone-500 hover:text-stone-800'
                     }">
                     <i data-lucide="${t.icon}" class="w-5 h-5"></i>
                     <span class="text-[10px] mt-0.5">${t.label}</span>
-                    ${t.badge ? `<span class="absolute top-0.5 right-2.5 w-4 h-4 rounded-full bg-brand-600 text-white text-[9px] font-bold flex items-center justify-center">${t.badge}</span>` : ''}
+                    ${t.badge ? `<span class="absolute top-0.5 right-2 w-4 h-4 rounded-full bg-brand-600 text-white text-[9px] font-bold flex items-center justify-center">${t.badge}</span>` : ''}
                   </button>
                 `).join('')}
               </nav>
@@ -1446,6 +1768,209 @@
                 ${state.offlineMode ? 'Queue Order Offline' : `Place Order (${formatPHP(total)})`}
               </button>
             </form>
+          </div>
+        `;
+      }
+
+      function renderMobileOrders(user) {
+        const myOrders = state.orders.filter(o => o.buyerId === user.id);
+        return `
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="font-extrabold text-base text-stone-900">My Orders (${myOrders.length})</h2>
+              <span class="px-2 py-0.5 rounded-full bg-brand-100 text-brand-700 text-[10px] font-bold uppercase">Buyer</span>
+            </div>
+            ${myOrders.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-stone-200 p-8 text-center space-y-2">
+                <i data-lucide="receipt" class="w-9 h-9 text-stone-300 mx-auto"></i>
+                <p class="font-bold text-xs text-stone-700">No orders placed yet</p>
+                <button type="button" data-action="set-mobile-tab" data-tab="home" class="px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-bold">Start Shopping</button>
+              </div>
+            ` : myOrders.map(o => `
+              <div class="bg-white rounded-2xl border border-stone-200 p-3.5 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="font-mono font-bold text-xs text-stone-900">${esc(o.id)}</span>
+                  ${orderStatusPill(o.status)}
+                </div>
+                <div class="space-y-1 text-xs text-stone-600">
+                  ${o.items.map(it => `<div class="flex justify-between"><span class="truncate pr-2">${it.qty}× ${esc(it.title)}</span><span class="font-semibold text-stone-900">${formatPHP(it.price * it.qty)}</span></div>`).join('')}
+                </div>
+                <div class="pt-2 border-t border-stone-100 flex items-center justify-between text-xs">
+                  <span class="text-stone-400 truncate max-w-[170px]">${esc(o.address)}</span>
+                  <span class="font-extrabold text-brand-600">${formatPHP(o.total)}</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      function renderMobileSellerHub(user) {
+        const myProducts = state.products.filter(p => p.sellerId === user.id);
+        const approvedCount = myProducts.filter(p => p.status === 'approved').length;
+        const pendingCount = myProducts.filter(p => p.status === 'pending').length;
+        const totalStock = myProducts.reduce((sum, p) => sum + p.stock, 0);
+        return `
+          <div class="space-y-3">
+            <div class="rounded-2xl bg-gradient-to-r from-emerald-700 to-emerald-600 text-white p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-bold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">Seller Dashboard</span>
+                <span class="text-[11px] opacity-90">${esc(user.name)}</span>
+              </div>
+              <div class="grid grid-cols-3 gap-2 pt-1 text-center">
+                <div class="bg-white/15 rounded-xl p-2"><div class="text-lg font-extrabold">${approvedCount}</div><div class="text-[10px]">Live</div></div>
+                <div class="bg-white/15 rounded-xl p-2"><div class="text-lg font-extrabold">${pendingCount}</div><div class="text-[10px]">Pending</div></div>
+                <div class="bg-white/15 rounded-xl p-2"><div class="text-lg font-extrabold">${totalStock}</div><div class="text-[10px]">In Stock</div></div>
+              </div>
+              <button type="button" data-action="set-mobile-tab" data-tab="sell"
+                class="w-full mt-1 py-2 rounded-xl bg-white text-emerald-800 font-bold text-xs flex items-center justify-center gap-1.5">
+                <i data-lucide="camera" class="w-4 h-4"></i> List New Item (Camera + GPS)
+              </button>
+            </div>
+
+            <div class="space-y-2">
+              <div class="text-xs font-extrabold text-stone-800">My Store Listings (${myProducts.length})</div>
+              ${myProducts.length === 0 ? `<div class="bg-white rounded-2xl border border-stone-200 p-6 text-center text-xs text-stone-500">No items listed yet.</div>` : myProducts.map(p => `
+                <div class="bg-white rounded-2xl border border-stone-200 p-3 flex items-center gap-3">
+                  <img src="${esc(p.image)}" alt="${esc(p.title)}" class="w-14 h-14 rounded-xl object-cover bg-stone-100 shrink-0" />
+                  <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-1.5 mb-0.5">${statusPill(p.status)}<span class="text-[10px] font-mono text-stone-400">${esc(p.qrCode)}</span></div>
+                    <div class="text-xs font-bold text-stone-900 truncate">${esc(p.title)}</div>
+                    <div class="text-xs font-extrabold text-brand-600">${formatPHP(p.price)} <span class="font-normal text-stone-400">&middot; Stock: ${p.stock}</span></div>
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <button type="button" data-action="open-qr" data-id="${esc(p.id)}" class="p-1.5 rounded-lg bg-stone-100 text-stone-700"><i data-lucide="qr-code" class="w-3.5 h-3.5"></i></button>
+                    <button type="button" data-action="delete-product" data-id="${esc(p.id)}" class="p-1.5 rounded-lg bg-red-50 text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      function renderMobileAdmin(user, tab) {
+        if (user.role !== 'admin') {
+          return `
+            <div class="bg-white rounded-2xl border border-stone-200 p-6 text-center space-y-3">
+              <i data-lucide="lock" class="w-9 h-9 text-brand-600 mx-auto"></i>
+              <div class="font-extrabold text-sm text-stone-900">Admin Access Only</div>
+              <button type="button" data-action="switch-user" data-userid="u-admin" class="w-full py-2 rounded-xl bg-brand-600 text-white text-xs font-bold">Switch to Admin (Alex Cruz)</button>
+            </div>
+          `;
+        }
+        const gmv = state.orders.reduce((sum, o) => sum + (o.status !== 'Cancelled' ? o.total : 0), 0);
+        const pendingList = state.products.filter(p => p.status === 'pending');
+        const activeCount = state.products.filter(p => p.status === 'approved').length;
+        const statuses = ['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'];
+        const activeView = tab || 'admin-overview';
+
+        return `
+          <div class="space-y-3">
+            <!-- Admin Header Banner -->
+            <div class="rounded-2xl bg-stone-900 text-white p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-bold uppercase tracking-wider bg-brand-600 px-2.5 py-0.5 rounded-full">Vendorra Admin</span>
+                <span class="text-[11px] text-stone-300">${esc(user.name)}</span>
+              </div>
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <div class="bg-white/10 rounded-xl p-2.5"><div class="text-[10px] text-stone-300">Total GMV</div><div class="text-sm font-extrabold text-brand-300">${formatPHP(gmv)}</div></div>
+                <div class="bg-white/10 rounded-xl p-2.5"><div class="text-[10px] text-stone-300">Pending Review</div><div class="text-sm font-extrabold text-amber-300">${pendingList.length}</div></div>
+              </div>
+            </div>
+
+            ${activeView === 'admin-overview' ? `
+              <div class="grid grid-cols-2 gap-2.5">
+                <div class="bg-white rounded-2xl border border-stone-200 p-3">
+                  <div class="text-[10px] font-semibold text-stone-500">Active Listings</div>
+                  <div class="text-lg font-extrabold text-emerald-600">${activeCount}</div>
+                </div>
+                <div class="bg-white rounded-2xl border border-stone-200 p-3">
+                  <div class="text-[10px] font-semibold text-stone-500">Total Orders</div>
+                  <div class="text-lg font-extrabold text-stone-900">${state.orders.length}</div>
+                </div>
+              </div>
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-extrabold text-stone-900">Pending Approvals (${pendingList.length})</span>
+                  <button type="button" data-action="set-mobile-tab" data-tab="admin-listings" class="text-[11px] font-bold text-brand-600">View All</button>
+                </div>
+                ${pendingList.length === 0 ? `
+                  <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-center text-xs font-semibold text-emerald-800">All seller listings are reviewed!</div>
+                ` : pendingList.map(p => `
+                  <div class="bg-white rounded-2xl border border-amber-200 p-3 space-y-2">
+                    <div class="flex items-center gap-2.5">
+                      <img src="${esc(p.image)}" alt="${esc(p.title)}" class="w-12 h-12 rounded-xl object-cover bg-stone-100 shrink-0" />
+                      <div class="flex-1 min-w-0">
+                        <div class="text-xs font-bold text-stone-900 truncate">${esc(p.title)}</div>
+                        <div class="text-[11px] text-stone-500">by ${esc(p.sellerName)} &middot; <strong class="text-brand-600">${formatPHP(p.price)}</strong></div>
+                      </div>
+                    </div>
+                    <div class="flex gap-1.5">
+                      <button type="button" data-action="admin-approve" data-id="${esc(p.id)}" class="flex-1 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">Approve</button>
+                      <button type="button" data-action="admin-reject" data-id="${esc(p.id)}" class="flex-1 py-1.5 rounded-lg bg-amber-100 text-amber-800 text-[11px] font-bold">Reject</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${activeView === 'admin-listings' ? `
+              <div class="space-y-2">
+                <div class="text-xs font-extrabold text-stone-900">All Listings Moderation (${state.products.length})</div>
+                ${state.products.map(p => `
+                  <div class="bg-white rounded-2xl border border-stone-200 p-3 space-y-2">
+                    <div class="flex items-center gap-2.5">
+                      <img src="${esc(p.image)}" alt="${esc(p.title)}" class="w-12 h-12 rounded-xl object-cover bg-stone-100 shrink-0" />
+                      <div class="flex-1 min-w-0">
+                        <div class="flex items-center gap-1.5">${statusPill(p.status)}<span class="text-[10px] text-stone-400 truncate">by ${esc(p.sellerName)}</span></div>
+                        <div class="text-xs font-bold text-stone-900 truncate mt-0.5">${esc(p.title)}</div>
+                        <div class="text-xs font-extrabold text-brand-600">${formatPHP(p.price)}</div>
+                      </div>
+                    </div>
+                    <div class="flex gap-1.5 pt-1 border-t border-stone-100">
+                      ${p.status !== 'approved' ? `<button type="button" data-action="admin-approve" data-id="${esc(p.id)}" class="flex-1 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">Approve</button>` : ''}
+                      ${p.status !== 'rejected' ? `<button type="button" data-action="admin-reject" data-id="${esc(p.id)}" class="flex-1 py-1.5 rounded-lg bg-amber-100 text-amber-800 text-[11px] font-bold">Reject</button>` : ''}
+                      <button type="button" data-action="delete-product" data-id="${esc(p.id)}" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 text-[11px] font-bold">Delete</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${activeView === 'admin-orders' ? `
+              <div class="space-y-2">
+                <div class="text-xs font-extrabold text-stone-900">Order Fulfillment (${state.orders.length})</div>
+                ${state.orders.map(o => `
+                  <div class="bg-white rounded-2xl border border-stone-200 p-3 space-y-2">
+                    <div class="flex items-center justify-between">
+                      <span class="font-mono text-xs font-bold text-stone-900">${esc(o.id)}</span>
+                      <span class="text-xs font-extrabold text-brand-600">${formatPHP(o.total)}</span>
+                    </div>
+                    <div class="text-[11px] text-stone-500">Buyer: <strong class="text-stone-800">${esc(o.buyerName)}</strong></div>
+                    <select data-action="admin-order-status" data-id="${esc(o.id)}"
+                      class="w-full px-2.5 py-1.5 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800">
+                      ${statuses.map(st => `<option value="${st}" ${o.status === st ? 'selected' : ''}>Status: ${st}</option>`).join('')}
+                    </select>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${activeView === 'admin-users' ? `
+              <div class="space-y-2">
+                <div class="text-xs font-extrabold text-stone-900">Registered Accounts (${state.users.length})</div>
+                ${state.users.map(u => `
+                  <div class="bg-white rounded-2xl border border-stone-200 p-3 flex items-center justify-between">
+                    <div>
+                      <div class="text-xs font-bold text-stone-900">${esc(u.name)}</div>
+                      <div class="text-[10px] text-stone-400">${esc(u.email)}</div>
+                    </div>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${u.role === 'admin' ? 'bg-stone-900 text-brand-300' : u.role === 'seller' ? 'bg-emerald-100 text-emerald-800' : 'bg-brand-100 text-brand-700'}">${esc(u.role)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
           </div>
         `;
       }
@@ -1866,7 +2391,41 @@
                   <input id="reg-name" type="text" required placeholder="Full Name" class="px-3 py-2 rounded-xl border border-stone-200 text-xs" />
                   <input id="reg-email" type="email" required placeholder="Email Address" class="px-3 py-2 rounded-xl border border-stone-200 text-xs" />
                 </div>
+                <select id="reg-role" class="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs bg-white font-semibold text-stone-700">
+                  <option value="buyer">Account Type: Buyer</option>
+                  <option value="seller">Account Type: Seller</option>
+                </select>
                 <button type="submit" class="w-full py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold">Create Account &amp; Sign In</button>
+              </form>
+            </div>
+          `;
+        } else if (type === 'cloud-sync') {
+          const currentUrl = CloudSync.getBaseUrl();
+          root.innerHTML = `
+            <div class="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div class="flex items-center justify-between border-b border-stone-100 pb-3">
+                <h3 class="font-extrabold text-lg text-stone-900 flex items-center gap-2">
+                  <i data-lucide="cloud" class="w-5 h-5 text-brand-600"></i>
+                  <span>Cloud Backend Sync</span>
+                </h3>
+                <button type="button" data-action="close-modal" class="p-1.5 rounded-lg hover:bg-stone-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+              </div>
+              <p class="text-xs text-stone-600 leading-relaxed">
+                Connect your <strong>Web App</strong> and <strong>Android APK</strong> to your deployed Render/Replit backend so listings, orders, and Admin approvals sync live across all devices.
+              </p>
+              <div class="p-3 rounded-2xl text-xs font-semibold ${CloudSync.connected ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-stone-50 text-stone-600 border border-stone-200'}">
+                Status: ${CloudSync.connected ? 'Connected & Live-Syncing (every 6s)' : (CloudSync.lastError ? 'Disconnected (' + esc(CloudSync.lastError) + ')' : 'Local Demo Mode (not connected to a cloud server)')}
+              </div>
+              <form id="cloud-sync-form" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-bold text-stone-700 mb-1" for="cloud-url-input">Cloud Backend URL</label>
+                  <input id="cloud-url-input" type="url" value="${esc(currentUrl)}" placeholder="https://vendorra-marketplace.onrender.com"
+                    class="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                </div>
+                <div class="flex gap-2">
+                  <button type="submit" class="flex-1 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold">Connect &amp; Sync Now</button>
+                  <button type="button" data-action="disconnect-cloud" class="px-3.5 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold">Use Local Demo</button>
+                </div>
               </form>
             </div>
           `;
@@ -1927,6 +2486,12 @@
           render();
         } else if (action === 'set-mode') {
           state.mode = el.getAttribute('data-mode');
+          if (state.mode === 'mobile') {
+            const u = getCurrentUser();
+            if (u.role === 'admin') state.mobileTab = 'admin-overview';
+            else if (u.role === 'seller') state.mobileTab = 'seller';
+            else state.mobileTab = 'home';
+          }
           persistState();
           render();
         } else if (action === 'set-web-tab') {
@@ -2006,8 +2571,30 @@
         } else if (action === 'switch-user') {
           state.currentUserId = el.getAttribute('data-userid');
           state.activeModal = null;
+          const switched = getCurrentUser();
+          if (switched.role === 'admin') {
+            if (state.mode === 'mobile') state.mobileTab = 'admin-overview';
+            else state.mode = 'admin';
+          } else if (switched.role === 'seller') {
+            if (state.mode === 'mobile') state.mobileTab = 'seller';
+            else { state.mode = 'web'; state.webTab = 'my-listings'; }
+          } else {
+            if (state.mode === 'mobile') state.mobileTab = 'home';
+            else { state.mode = 'web'; state.webTab = 'shop'; }
+          }
           persistState();
-          showToast(`Signed in as ${getCurrentUser().name} (${getCurrentUser().role}).`, 'success');
+          if (CloudSync.getBaseUrl()) {
+            CloudSync.ensureAuthForCurrentUser().then(() => CloudSync.pullAll(true));
+          }
+          showToast(`Signed in as ${switched.name} (${switched.role.toUpperCase()}).`, 'success');
+          render();
+        } else if (action === 'open-cloud-sync') {
+          state.activeModal = { type: 'cloud-sync' };
+          render();
+        } else if (action === 'disconnect-cloud') {
+          CloudSync.setBaseUrl('');
+          state.activeModal = null;
+          showToast('Switched to Local Demo mode.', 'info');
           render();
         } else if (action === 'open-notifications') {
           state.activeModal = { type: 'notifications' };
@@ -2080,6 +2667,21 @@
         } else if (formId === 'mobile-checkout-form') {
           const addr = document.getElementById('mobile-checkout-address')?.value;
           executeCheckout(addr);
+        } else if (formId === 'cloud-sync-form') {
+          const url = document.getElementById('cloud-url-input')?.value || '';
+          const clean = CloudSync.setBaseUrl(url);
+          if (!clean) {
+            showToast('Enter a valid https:// Render or Replit URL.', 'warning');
+            return;
+          }
+          showToast('Connecting to Vendorra Cloud...', 'info');
+          CloudSync.ensureAuthForCurrentUser().then(() => CloudSync.pullAll(false)).then(ok => {
+            if (ok) {
+              state.activeModal = null;
+              showToast('Connected! Two-way Cloud Sync is active.', 'success');
+              render();
+            }
+          });
         } else if (formId === 'qr-scan-form') {
           const code = document.getElementById('qr-code-input')?.value;
           scanQrCodeValue(code);
@@ -2091,17 +2693,20 @@
             showToast('That email is already registered.', 'error');
             return;
           }
+          const roleVal = document.getElementById('reg-role')?.value === 'seller' ? 'seller' : 'buyer';
           const newUser = {
             id: 'u-' + Date.now(),
             name,
             email,
-            role: 'user',
+            role: roleVal,
             location: state.userLocationLabel,
             joinedAt: new Date().toISOString().slice(0, 10)
           };
           state.users.push(newUser);
           state.currentUserId = newUser.id;
           state.activeModal = null;
+          if (state.mode === 'mobile') state.mobileTab = roleVal === 'seller' ? 'seller' : 'home';
+          else { state.mode = 'web'; state.webTab = roleVal === 'seller' ? 'my-listings' : 'shop'; }
           persistState();
           showToast(`Welcome to Vendorra, ${name}!`, 'success');
           render();
@@ -2110,6 +2715,10 @@
 
       // Initial Boot
       render();
+      if (CloudSync.getBaseUrl()) {
+        CloudSync.pullAll(true);
+      }
+      CloudSync.startPolling();
     })();
   </script>
   <script>
