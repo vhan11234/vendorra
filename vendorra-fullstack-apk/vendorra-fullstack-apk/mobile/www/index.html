@@ -7,6 +7,8 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23FF6B26'/%3E%3Cstop offset='1' stop-color='%23D9410C'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M22 23a10 10 0 0 1 20 0' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round'/%3E%3Crect x='14' y='22' width='36' height='30' rx='7' fill='%23fff'/%3E%3Cpath d='M24 31l8 13 8-13' fill='none' stroke='%23EA580C' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -550,7 +552,7 @@
         startPolling() {
           if (this.pollTimer) clearInterval(this.pollTimer);
           this.pollTimer = setInterval(() => {
-            if (this.getBaseUrl() && !state.offlineMode && !state.activeModal) {
+            if (this.getBaseUrl() && !state.offlineMode && !state.activeModal && !cameraActive) {
               this.pullAll(true);
             }
           }, 5000);
@@ -697,36 +699,28 @@
       }
 
       function generateQrSvg(code, size) {
-        const dim = 21;
-        const px = size || 160;
-        const cell = px / dim;
-        let hash = 2166136261;
-        for (let i = 0; i < code.length; i++) {
-          hash ^= code.charCodeAt(i);
-          hash = Math.imul(hash, 16777619);
-        }
-        function isFinder(r, c) {
-          const inTL = r < 7 && c < 7;
-          const inTR = r < 7 && c >= dim - 7;
-          const inBL = r >= dim - 7 && c < 7;
-          if (!inTL && !inTR && !inBL) return null;
-          const lr = inBL ? r - (dim - 7) : r;
-          const lc = inTR ? c - (dim - 7) : c;
-          if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
-          if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return true;
-          return false;
-        }
-        let rects = '';
-        for (let r = 0; r < dim; r++) {
-          for (let c = 0; c < dim; c++) {
-            const f = isFinder(r, c);
-            const filled = f !== null ? f : (((hash ^ ((r * 31 + c * 17) * 2654435761)) >>> 0) % 100) < 48;
-            if (filled) {
-              rects += `<rect x="${(c * cell).toFixed(2)}" y="${(r * cell).toFixed(2)}" width="${(cell + 0.2).toFixed(2)}" height="${(cell + 0.2).toFixed(2)}" fill="#181411" rx="0.5"/>`;
+        const px = size || 180;
+        if (typeof window.qrcode === 'function') {
+          try {
+            const qr = window.qrcode(0, 'M');
+            qr.addData(String(code || 'VND-1001'));
+            qr.make();
+            const count = qr.getModuleCount();
+            const pad = 2;
+            const total = count + pad * 2;
+            const cell = px / total;
+            let rects = `<rect width="${px}" height="${px}" fill="#FFFFFF"/>`;
+            for (let r = 0; r < count; r++) {
+              for (let c = 0; c < count; c++) {
+                if (qr.isDark(r, c)) {
+                  rects += `<rect x="${((c + pad) * cell).toFixed(2)}" y="${((r + pad) * cell).toFixed(2)}" width="${(cell + 0.25).toFixed(2)}" height="${(cell + 0.25).toFixed(2)}" fill="#161210"/>`;
+                }
+              }
             }
-          }
+            return `<svg width="${px}" height="${px}" viewBox="0 0 ${px} ${px}" xmlns="http://www.w3.org/2000/svg" class="bg-white rounded-2xl border border-stone-200 shadow-xs">${rects}</svg>`;
+          } catch (e) {}
         }
-        return `<svg width="${px}" height="${px}" viewBox="0 0 ${px} ${px}" xmlns="http://www.w3.org/2000/svg" class="bg-white rounded-2xl p-2.5 border border-stone-200">${rects}</svg>`;
+        return `<div class="p-4 bg-white rounded-2xl border border-stone-200 font-mono text-sm font-bold">${esc(code)}</div>`;
       }
 
       function statusPill(status) {
@@ -1111,6 +1105,8 @@
       let cameraScanTimer = null;
       let cameraActive = false;
       let cameraStatusText = 'Tap "Open Live Camera" to scan a real Vendorra QR code';
+      const scanCanvas = document.createElement('canvas');
+      const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
 
       function stopCameraScanner() {
         if (cameraScanTimer) { clearInterval(cameraScanTimer); cameraScanTimer = null; }
@@ -1121,47 +1117,58 @@
         cameraActive = false;
       }
 
+      function attachStreamToVideo() {
+        const videoEl = document.getElementById('qr-video-preview');
+        if (videoEl && cameraStream) {
+          if (videoEl.srcObject !== cameraStream) {
+            videoEl.srcObject = cameraStream;
+          }
+          videoEl.muted = true;
+          videoEl.setAttribute('playsinline', '');
+          videoEl.setAttribute('muted', '');
+          videoEl.play().catch(() => {});
+        }
+      }
+
       async function startCameraScanner() {
         stopCameraScanner();
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          cameraStatusText = 'Camera API unavailable in this browser — enter a QR code below.';
-          showToast('Camera unavailable here; use manual code or demo tags.', 'warning');
+          cameraStatusText = 'Camera API unavailable here — enter a QR code below.';
+          showToast('Camera unavailable; use manual code or demo tags.', 'warning');
           render();
           return;
         }
         try {
           cameraStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: 'environment' } },
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 640 } },
             audio: false
           });
           cameraActive = true;
-          cameraStatusText = 'Camera live — point at a Vendorra QR code';
+          cameraStatusText = 'Scanning live — hold a Vendorra QR code steady in the frame';
           render();
-          const videoEl = document.getElementById('qr-video-preview');
-          if (videoEl) {
-            videoEl.srcObject = cameraStream;
-            try { await videoEl.play(); } catch (e) {}
-          }
-          if ('BarcodeDetector' in window) {
-            const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-            cameraScanTimer = setInterval(async () => {
-              const v = document.getElementById('qr-video-preview');
-              if (!v || v.readyState < 2) return;
-              try {
-                const barcodes = await detector.detect(v);
-                if (barcodes && barcodes.length && barcodes[0].rawValue) {
-                  stopCameraScanner();
-                  scanQrCodeValue(barcodes[0].rawValue);
+          attachStreamToVideo();
+
+          cameraScanTimer = setInterval(() => {
+            const v = document.getElementById('qr-video-preview');
+            if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+            try {
+              scanCanvas.width = v.videoWidth;
+              scanCanvas.height = v.videoHeight;
+              scanCtx.drawImage(v, 0, 0, scanCanvas.width, scanCanvas.height);
+              if (typeof window.jsQR === 'function') {
+                const imgData = scanCtx.getImageData(0, 0, scanCanvas.width, scanCanvas.height);
+                const result = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'dontInvert' });
+                if (result && result.data) {
+                  if (navigator.vibrate) try { navigator.vibrate(80); } catch (e) {}
+                  scanQrCodeValue(result.data);
                 }
-              } catch (e) {}
-            }, 450);
-          } else {
-            cameraStatusText = 'Camera live! (Auto QR decode requires Android Chrome/WebView — or type code below)';
-          }
+              }
+            } catch (e) {}
+          }, 260);
         } catch (err) {
           cameraActive = false;
-          cameraStatusText = 'Camera permission denied — allow camera access or enter code below.';
-          showToast('Camera access denied or blocked.', 'warning');
+          cameraStatusText = 'Camera permission denied — allow camera access in Android Settings or type code below.';
+          showToast('Camera permission denied.', 'warning');
           render();
         }
       }
@@ -1655,7 +1662,7 @@
           <div class="${isMobile ? 'space-y-4' : 'max-w-md mx-auto space-y-4'}">
             <div class="bg-[#161210] rounded-3xl p-5 text-white text-center space-y-3.5 shadow-md">
               <div class="relative mx-auto w-56 h-56 rounded-2xl border-2 border-brand-500 bg-stone-900 overflow-hidden flex items-center justify-center">
-                <video id="qr-video-preview" playsinline muted autoplay class="${cameraActive ? 'w-full h-full object-cover' : 'hidden'}"></video>
+                <video id="qr-video-preview" playsinline muted autoplay poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" class="${cameraActive ? 'w-full h-full object-cover bg-stone-900' : 'hidden'}"></video>
                 ${!cameraActive ? `<i data-lucide="qr-code" class="w-20 h-20 text-stone-600"></i>` : ''}
                 <div class="pointer-events-none absolute inset-x-3 top-0 h-0.5 bg-brand-400 shadow-[0_0_12px_#FB923C] scan-beam"></div>
               </div>
@@ -1780,8 +1787,8 @@
 
         return `
           <div class="max-w-6xl mx-auto sm:px-4 sm:py-5 flex flex-col lg:flex-row items-center lg:items-start justify-center gap-6">
-            <!-- Ergonomic Mobile App Shell (Edge-to-edge on small phones, framed on tablet/desktop) -->
-            <div class="w-full sm:max-w-[400px] mx-auto lg:mx-0 bg-[#FFFBF7] sm:rounded-[2.4rem] sm:phone-shell overflow-hidden flex flex-col h-[calc(100dvh-64px)] sm:h-[min(740px,calc(100dvh-116px))] relative">
+            <!-- Ergonomic Mobile App Shell (Edge-to-edge on phones, framed on tablet/desktop) -->
+            <div class="vendorra-mobile-shell w-full sm:max-w-[400px] mx-auto lg:mx-0 bg-[#FFFBF7] sm:rounded-[2.4rem] sm:phone-shell overflow-hidden flex flex-col h-[calc(100dvh-64px)] sm:h-[min(740px,calc(100dvh-116px))] relative">
               <!-- Role-Coded Mobile Top Bar -->
               <div class="${theme.topBg} px-4 pt-3.5 pb-3 flex items-center justify-between shrink-0">
                 <div class="flex items-center gap-2 min-w-0">
@@ -1805,7 +1812,7 @@
               </div>
 
               <!-- Thumb-Zone Bottom Navigation Dock -->
-              <nav aria-label="Mobile bottom navigation" class="bg-white/95 backdrop-blur border-t border-stone-200 px-1.5 py-2 grid grid-cols-5 gap-1 shrink-0">
+              <nav aria-label="Mobile bottom navigation" style="padding-bottom: max(0.5rem, env(safe-area-inset-bottom));" class="bg-white/95 backdrop-blur border-t border-stone-200 px-1.5 pt-2 grid grid-cols-5 gap-1 shrink-0">
                 ${tabs.map(t => `
                   <button type="button" data-action="set-tab" data-tab="${t.id}"
                     class="relative flex flex-col items-center justify-center py-1.5 rounded-2xl transition ${
@@ -2109,6 +2116,9 @@
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
           window.lucide.createIcons();
         }
+        if (cameraActive && cameraStream) {
+          attachStreamToVideo();
+        }
       }
 
       document.addEventListener('click', function (e) {
@@ -2304,12 +2314,16 @@
     /* Native APK full-screen mobile layout (removes desktop phone bezel inside APK) */
     body.apk-mode header { display: none !important; }
     body.apk-mode footer { display: none !important; }
-    body.apk-mode .phone-shell {
+    body.apk-mode, body.apk-mode html { height: 100% !important; overflow: hidden !important; }
+    body.apk-mode .vendorra-mobile-shell {
       box-shadow: none !important;
       border-radius: 0 !important;
       max-width: 100% !important;
+      height: 100vh !important;
       height: 100dvh !important;
       width: 100% !important;
+      position: fixed !important;
+      inset: 0 !important;
     }
     body.apk-mode aside { display: none !important; }
     body.apk-mode main > div { padding: 0 !important; max-width: 100% !important; }
