@@ -86,6 +86,13 @@
 
       <!-- Right Controls -->
       <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <!-- Cloud Backend Sync Button -->
+        <button type="button" id="btn-cloud-sync" data-action="open-cloud-sync" title="Configure Live Cloud Backend Sync"
+          class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-white text-stone-700 hover:bg-brand-50 hover:border-brand-300 transition">
+          <i data-lucide="cloud" class="w-3.5 h-3.5 text-brand-600"></i>
+          <span id="cloud-btn-label" class="hidden sm:inline">Local Demo</span>
+        </button>
+
         <!-- Offline Mode Simulator Toggle -->
         <button type="button" id="btn-offline-toggle" data-action="toggle-offline" title="Toggle Offline Mode (Mobile Sync Test)"
           class="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition">
@@ -354,6 +361,154 @@
       }
 
       // =========================================================================
+      // 1B. TWO-WAY CLOUD SYNC ENGINE (WEB <-> RENDER/REPLIT API <-> ANDROID APK)
+      // =========================================================================
+      const CLOUD_URL_KEY = 'vendorra_cloud_api_url';
+      const CLOUD_TOKEN_KEY = 'vendorra_cloud_token';
+      const DEMO_PASSWORDS = {
+        'maya@vendorra.ph': 'password123',
+        'carlo@vendorra.ph': 'password123',
+        'admin@vendorra.ph': 'admin123'
+      };
+      const SEED_IMAGE_MAP = Object.fromEntries(SEED_PRODUCTS.map(p => [p.id, p.image]));
+
+      const CloudSync = {
+        connected: false,
+        lastError: '',
+        pollTimer: null,
+        getBaseUrl() {
+          try {
+            const saved = localStorage.getItem(CLOUD_URL_KEY);
+            if (saved) return saved.trim().replace(/\/+$/, '');
+          } catch (e) {}
+          // Auto-use same origin when served from a deployed Render/Replit HTTPS server (outside sandboxed iframe)
+          try {
+            if (window.location.protocol === 'https:' && window.self === window.top) {
+              return window.location.origin;
+            }
+          } catch (e) {}
+          return '';
+        },
+        setBaseUrl(url) {
+          const clean = String(url || '').trim().replace(/\/+$/, '');
+          try {
+            if (clean) localStorage.setItem(CLOUD_URL_KEY, clean);
+            else localStorage.removeItem(CLOUD_URL_KEY);
+            localStorage.removeItem(CLOUD_TOKEN_KEY);
+          } catch (e) {}
+          this.connected = false;
+          this.lastError = '';
+          return clean;
+        },
+        getToken() {
+          try { return localStorage.getItem(CLOUD_TOKEN_KEY) || ''; } catch (e) { return ''; }
+        },
+        setToken(tok) {
+          try {
+            if (tok) localStorage.setItem(CLOUD_TOKEN_KEY, tok);
+            else localStorage.removeItem(CLOUD_TOKEN_KEY);
+          } catch (e) {}
+        },
+        async request(path, options) {
+          const base = this.getBaseUrl();
+          if (!base) throw new Error('No cloud URL configured');
+          const headers = Object.assign({ 'Content-Type': 'application/json' }, (options && options.headers) || {});
+          const tok = this.getToken();
+          if (tok) headers['Authorization'] = 'Bearer ' + tok;
+          const res = await fetch(base + path, Object.assign({}, options || {}, { headers }));
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          return data;
+        },
+        async ensureAuthForCurrentUser() {
+          const base = this.getBaseUrl();
+          if (!base) return false;
+          const user = getCurrentUser();
+          const pwd = DEMO_PASSWORDS[user.email];
+          if (!pwd) return Boolean(this.getToken());
+          try {
+            const data = await this.request('/api/auth/login', {
+              method: 'POST',
+              body: JSON.stringify({ email: user.email, password: pwd })
+            });
+            if (data.token) {
+              this.setToken(data.token);
+              return true;
+            }
+          } catch (e) {
+            this.lastError = e.message;
+          }
+          return false;
+        },
+        async pullAll(silent) {
+          const base = this.getBaseUrl();
+          if (!base || state.offlineMode) return false;
+          try {
+            await this.request('/api/health');
+            this.connected = true;
+            this.lastError = '';
+
+            if (!this.getToken()) {
+              await this.ensureAuthForCurrentUser();
+            }
+
+            const prodData = await this.request('/api/products?status=all');
+            if (Array.isArray(prodData.products)) {
+              const existingMap = new Map(state.products.map(p => [p.id, p]));
+              state.products = prodData.products.map(p => ({
+                ...p,
+                image: p.image || (existingMap.get(p.id) && existingMap.get(p.id).image) || SEED_IMAGE_MAP[p.id] || SEED_IMAGE_MAP['p-1004']
+              }));
+            }
+
+            const user = getCurrentUser();
+            if (this.getToken()) {
+              if (user.role === 'admin') {
+                try {
+                  const adminData = await this.request('/api/admin/overview');
+                  if (Array.isArray(adminData.orders)) state.orders = adminData.orders;
+                  if (Array.isArray(adminData.users)) state.users = adminData.users;
+                } catch (err) {}
+              } else {
+                try {
+                  const ordData = await this.request('/api/orders/me');
+                  if (Array.isArray(ordData.orders)) {
+                    const others = state.orders.filter(o => o.buyerId !== user.id);
+                    state.orders = [...ordData.orders, ...others];
+                  }
+                } catch (err) {}
+              }
+            }
+
+            try {
+              const notifData = await this.request('/api/notifications');
+              if (Array.isArray(notifData.notifications)) {
+                state.notifications = notifData.notifications;
+              }
+            } catch (err) {}
+
+            persistState();
+            render();
+            return true;
+          } catch (e) {
+            this.connected = false;
+            this.lastError = e.message || 'Cloud unreachable';
+            if (!silent) showToast('Cloud sync failed: ' + this.lastError, 'warning');
+            updateHeader();
+            return false;
+          }
+        },
+        startPolling() {
+          if (this.pollTimer) clearInterval(this.pollTimer);
+          this.pollTimer = setInterval(() => {
+            if (this.getBaseUrl() && !state.offlineMode && !state.activeModal) {
+              this.pullAll(true);
+            }
+          }, 6000);
+        }
+      };
+
+      // =========================================================================
       // 2. HELPERS & SECURITY (XSS-SAFE ESCAPING, FORMATTING, QR SVG)
       // =========================================================================
       function esc(str) {
@@ -586,7 +741,35 @@
           return;
         }
 
-        // Apply immediately
+        // If connected to Cloud API, push order to server
+        if (CloudSync.connected) {
+          CloudSync.request('/api/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              address: cleanAddr,
+              items: lines.map(l => ({ productId: l.product.id, qty: l.qty }))
+            })
+          }).then(res => {
+            if (res.order) {
+              state.orders.unshift(res.order);
+              for (const line of lines) {
+                line.product.stock = Math.max(0, line.product.stock - line.qty);
+              }
+              state.cart = [];
+              state.activeModal = null;
+              persistState();
+              showToast(`Order ${res.order.id} synced to cloud!`, 'success');
+              if (state.mode === 'web') state.webTab = 'orders';
+              if (state.mode === 'mobile') state.mobileTab = user.role === 'buyer' ? 'orders' : 'profile';
+              render();
+            }
+          }).catch(err => {
+            showToast('Cloud order failed: ' + err.message, 'error');
+          });
+          return;
+        }
+
+        // Local/Demo fallback
         for (const line of lines) {
           line.product.stock = Math.max(0, line.product.stock - line.qty);
         }
@@ -597,7 +780,7 @@
         persistState();
         showToast(`Order ${orderObj.id} placed successfully!`, 'success');
         if (state.mode === 'web') state.webTab = 'orders';
-        if (state.mode === 'mobile') state.mobileTab = 'profile';
+        if (state.mode === 'mobile') state.mobileTab = user.role === 'buyer' ? 'orders' : 'profile';
         render();
       }
 
@@ -652,6 +835,38 @@
           return true;
         }
 
+        if (CloudSync.connected) {
+          CloudSync.request('/api/products', {
+            method: 'POST',
+            body: JSON.stringify({
+              title,
+              price,
+              category,
+              condition,
+              stock,
+              location,
+              description,
+              image: formValues.imageDataUrl || ''
+            })
+          }).then(res => {
+            if (res.product) {
+              const saved = Object.assign({}, res.product, {
+                image: res.product.image || newProduct.image
+              });
+              state.products.unshift(saved);
+              resetSellDraft();
+              persistState();
+              showToast(`"${title}" synced to cloud (${saved.status})!`, 'success');
+              if (state.mode === 'web') state.webTab = 'my-listings';
+              if (state.mode === 'mobile') state.mobileTab = user.role === 'seller' ? 'seller' : 'profile';
+              render();
+            }
+          }).catch(err => {
+            showToast('Cloud listing error: ' + err.message, 'error');
+          });
+          return true;
+        }
+
         state.products.unshift(newProduct);
         resetSellDraft();
         if (newProduct.status === 'pending') {
@@ -663,7 +878,7 @@
         }
         persistState();
         if (state.mode === 'web') state.webTab = 'my-listings';
-        if (state.mode === 'mobile') state.mobileTab = 'profile';
+        if (state.mode === 'mobile') state.mobileTab = user.role === 'seller' ? 'seller' : 'profile';
         render();
         return true;
       }
@@ -681,14 +896,55 @@
         };
       }
 
-      function flushOfflineQueue() {
-        if (!state.offlineQueue.length) return;
+      async function flushOfflineQueue() {
+        if (!state.offlineQueue.length) {
+          if (CloudSync.getBaseUrl()) await CloudSync.pullAll(true);
+          return;
+        }
+        const queueCopy = [...state.offlineQueue];
+        state.offlineQueue = [];
         let syncedCount = 0;
-        for (const op of state.offlineQueue) {
+        const useCloud = Boolean(CloudSync.getBaseUrl());
+
+        for (const op of queueCopy) {
           if (op.type === 'CREATE_PRODUCT') {
+            if (useCloud) {
+              try {
+                const res = await CloudSync.request('/api/products', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    title: op.payload.title,
+                    price: op.payload.price,
+                    category: op.payload.category,
+                    condition: op.payload.condition,
+                    stock: op.payload.stock,
+                    location: op.payload.location,
+                    description: op.payload.description,
+                    image: op.payload.image && op.payload.image.startsWith('data:') ? op.payload.image : ''
+                  })
+                });
+                if (res.product) state.products.unshift(Object.assign({}, res.product, { image: res.product.image || op.payload.image }));
+                syncedCount++;
+                continue;
+              } catch (e) {}
+            }
             state.products.unshift(op.payload);
             syncedCount++;
           } else if (op.type === 'CHECKOUT') {
+            if (useCloud) {
+              try {
+                const res = await CloudSync.request('/api/orders', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    address: op.payload.address,
+                    items: op.payload.items.map(i => ({ productId: i.productId, qty: i.qty }))
+                  })
+                });
+                if (res.order) state.orders.unshift(res.order);
+                syncedCount++;
+                continue;
+              } catch (e) {}
+            }
             for (const item of op.payload.items) {
               const p = state.products.find(x => x.id === item.productId);
               if (p) p.stock = Math.max(0, p.stock - item.qty);
@@ -697,14 +953,28 @@
             syncedCount++;
           }
         }
-        state.offlineQueue = [];
         pushNotification('Offline Sync Complete', `Synced ${syncedCount} queued action(s) to Vendorra.`, 'info');
         showToast(`Synced ${syncedCount} offline action(s)!`, 'success');
+        if (useCloud) await CloudSync.pullAll(true);
+        persistState();
+        render();
       }
 
       function moderateProduct(productId, status) {
         const p = state.products.find(x => x.id === productId);
         if (!p) return;
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/admin/products/${encodeURIComponent(productId)}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status })
+          }).then(() => {
+            p.status = status;
+            persistState();
+            showToast(`Cloud updated: "${p.title}" ${status}.`, status === 'approved' ? 'success' : 'warning');
+            render();
+          }).catch(err => showToast('Cloud moderation failed: ' + err.message, 'error'));
+          return;
+        }
         p.status = status;
         pushNotification(
           status === 'approved' ? 'Listing Approved' : 'Listing Rejected',
@@ -719,6 +989,18 @@
       function deleteProduct(productId) {
         const p = state.products.find(x => x.id === productId);
         if (!p) return;
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/products/${encodeURIComponent(productId)}`, {
+            method: 'DELETE'
+          }).then(() => {
+            state.products = state.products.filter(x => x.id !== productId);
+            state.cart = state.cart.filter(c => c.productId !== productId);
+            persistState();
+            showToast(`Deleted "${p.title}" from cloud.`, 'info');
+            render();
+          }).catch(err => showToast('Cloud delete failed: ' + err.message, 'error'));
+          return;
+        }
         state.products = state.products.filter(x => x.id !== productId);
         state.cart = state.cart.filter(c => c.productId !== productId);
         persistState();
@@ -729,6 +1011,18 @@
       function updateOrderStatus(orderId, newStatus) {
         const o = state.orders.find(x => x.id === orderId);
         if (!o) return;
+        if (CloudSync.connected) {
+          CloudSync.request(`/api/admin/orders/${encodeURIComponent(orderId)}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: newStatus })
+          }).then(() => {
+            o.status = newStatus;
+            persistState();
+            showToast(`Cloud updated: Order ${o.id} → ${newStatus}.`, 'success');
+            render();
+          }).catch(err => showToast('Cloud order update failed: ' + err.message, 'error'));
+          return;
+        }
         o.status = newStatus;
         pushNotification(`Order ${o.id} Updated`, `Status changed to ${newStatus}.`, 'order');
         persistState();
@@ -879,8 +1173,19 @@
           offDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
           offLbl.textContent = 'Online';
           syncBanner.classList.add('hidden');
-          syncIndicator.textContent = 'Web ↔ Mobile ↔ Admin Synced';
+          syncIndicator.textContent = CloudSync.connected ? 'Cloud API Live-Synced (Web ↔ APK)' : 'Local Demo Synced';
           syncIndicator.className = 'text-emerald-600 font-medium';
+        }
+        const cloudBtn = document.getElementById('btn-cloud-sync');
+        const cloudLbl = document.getElementById('cloud-btn-label');
+        if (cloudBtn && cloudLbl) {
+          if (CloudSync.connected) {
+            cloudLbl.textContent = 'Cloud Live';
+            cloudBtn.className = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition';
+          } else {
+            cloudLbl.textContent = CloudSync.getBaseUrl() ? 'Syncing...' : 'Cloud Sync';
+            cloudBtn.className = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-white text-stone-700 hover:bg-brand-50 hover:border-brand-300 transition';
+          }
         }
       }
 
@@ -2094,6 +2399,36 @@
               </form>
             </div>
           `;
+        } else if (type === 'cloud-sync') {
+          const currentUrl = CloudSync.getBaseUrl();
+          root.innerHTML = `
+            <div class="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div class="flex items-center justify-between border-b border-stone-100 pb-3">
+                <h3 class="font-extrabold text-lg text-stone-900 flex items-center gap-2">
+                  <i data-lucide="cloud" class="w-5 h-5 text-brand-600"></i>
+                  <span>Cloud Backend Sync</span>
+                </h3>
+                <button type="button" data-action="close-modal" class="p-1.5 rounded-lg hover:bg-stone-100"><i data-lucide="x" class="w-5 h-5"></i></button>
+              </div>
+              <p class="text-xs text-stone-600 leading-relaxed">
+                Connect your <strong>Web App</strong> and <strong>Android APK</strong> to your deployed Render/Replit backend so listings, orders, and Admin approvals sync live across all devices.
+              </p>
+              <div class="p-3 rounded-2xl text-xs font-semibold ${CloudSync.connected ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-stone-50 text-stone-600 border border-stone-200'}">
+                Status: ${CloudSync.connected ? 'Connected & Live-Syncing (every 6s)' : (CloudSync.lastError ? 'Disconnected (' + esc(CloudSync.lastError) + ')' : 'Local Demo Mode (not connected to a cloud server)')}
+              </div>
+              <form id="cloud-sync-form" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-bold text-stone-700 mb-1" for="cloud-url-input">Cloud Backend URL</label>
+                  <input id="cloud-url-input" type="url" value="${esc(currentUrl)}" placeholder="https://vendorra-marketplace.onrender.com"
+                    class="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                </div>
+                <div class="flex gap-2">
+                  <button type="submit" class="flex-1 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold">Connect &amp; Sync Now</button>
+                  <button type="button" data-action="disconnect-cloud" class="px-3.5 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold">Use Local Demo</button>
+                </div>
+              </form>
+            </div>
+          `;
         } else if (type === 'notifications') {
           root.innerHTML = `
             <div class="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[80vh] overflow-y-auto">
@@ -2248,7 +2583,18 @@
             else { state.mode = 'web'; state.webTab = 'shop'; }
           }
           persistState();
+          if (CloudSync.getBaseUrl()) {
+            CloudSync.ensureAuthForCurrentUser().then(() => CloudSync.pullAll(true));
+          }
           showToast(`Signed in as ${switched.name} (${switched.role.toUpperCase()}).`, 'success');
+          render();
+        } else if (action === 'open-cloud-sync') {
+          state.activeModal = { type: 'cloud-sync' };
+          render();
+        } else if (action === 'disconnect-cloud') {
+          CloudSync.setBaseUrl('');
+          state.activeModal = null;
+          showToast('Switched to Local Demo mode.', 'info');
           render();
         } else if (action === 'open-notifications') {
           state.activeModal = { type: 'notifications' };
@@ -2321,6 +2667,21 @@
         } else if (formId === 'mobile-checkout-form') {
           const addr = document.getElementById('mobile-checkout-address')?.value;
           executeCheckout(addr);
+        } else if (formId === 'cloud-sync-form') {
+          const url = document.getElementById('cloud-url-input')?.value || '';
+          const clean = CloudSync.setBaseUrl(url);
+          if (!clean) {
+            showToast('Enter a valid https:// Render or Replit URL.', 'warning');
+            return;
+          }
+          showToast('Connecting to Vendorra Cloud...', 'info');
+          CloudSync.ensureAuthForCurrentUser().then(() => CloudSync.pullAll(false)).then(ok => {
+            if (ok) {
+              state.activeModal = null;
+              showToast('Connected! Two-way Cloud Sync is active.', 'success');
+              render();
+            }
+          });
         } else if (formId === 'qr-scan-form') {
           const code = document.getElementById('qr-code-input')?.value;
           scanQrCodeValue(code);
@@ -2354,6 +2715,10 @@
 
       // Initial Boot
       render();
+      if (CloudSync.getBaseUrl()) {
+        CloudSync.pullAll(true);
+      }
+      CloudSync.startPolling();
     })();
   </script>
   <script>
@@ -2380,7 +2745,6 @@
   </style>
   <script>
     (function initVendorraMobileApk() {
-      const API_URL_KEY = 'vendorra_cloud_api_url';
       const isNativeApk = Boolean(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
       if (isNativeApk || window.innerWidth <= 540) {
         document.body.classList.add('apk-mode');
@@ -2396,88 +2760,16 @@
         }
       } catch (e) {}
 
-      // Cloud REST API Sync Helper (connects APK to Render / Replit backend)
-      window.VendorraCloud = {
-        getApiUrl: function () {
-          try { return localStorage.getItem(API_URL_KEY) || ''; } catch (e) { return ''; }
-        },
-        setApiUrl: function (url) {
-          const clean = String(url || '').trim().replace(/\/+$/, '');
-          try { localStorage.setItem(API_URL_KEY, clean); } catch (e) {}
-          return clean;
-        },
-        syncFromCloud: async function () {
-          const base = this.getApiUrl();
-          if (!base) return { ok: false, reason: 'No Cloud API URL configured' };
-          try {
-            const health = await fetch(base + '/api/health');
-            if (!health.ok) throw new Error('Backend unreachable');
-            const prodRes = await fetch(base + '/api/products?status=all');
-            if (prodRes.ok) {
-              const { products } = await prodRes.json();
-              const raw = localStorage.getItem('vendorra_state_v2');
-              if (raw && Array.isArray(products) && products.length) {
-                const st = JSON.parse(raw);
-                // Merge cloud products while keeping bundled images for seed items
-                const localMap = new Map((st.products || []).map(p => [p.id, p]));
-                st.products = products.map(p => ({
-                  ...p,
-                  image: p.image || (localMap.get(p.id) && localMap.get(p.id).image) || ''
-                }));
-                localStorage.setItem('vendorra_state_v2', JSON.stringify(st));
-              }
-            }
-            return { ok: true };
-          } catch (err) {
-            return { ok: false, reason: err.message || 'Sync failed' };
-          }
-        }
-      };
-
-      // Floating Cloud Sync button inside APK for easy live demo
+      // Floating Cloud Sync button inside APK that opens the built-in two-way CloudSync modal
       window.addEventListener('load', function () {
-        if (window.VendorraCloud.getApiUrl()) {
-          window.VendorraCloud.syncFromCloud();
-        }
         const fab = document.createElement('button');
         fab.type = 'button';
         fab.title = 'Cloud Backend Sync Settings';
         fab.textContent = '☁ Sync';
         fab.style.cssText = 'position:fixed;top:6px;right:8px;z-index:9999;background:#1C1917;color:#FDBA74;border:1px solid #EA580C;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:700;cursor:pointer;';
-        fab.addEventListener('click', async function () {
-          const current = window.VendorraCloud.getApiUrl();
-          const modal = document.createElement('div');
-          modal.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;padding:16px;';
-          modal.innerHTML = `
-            <div style="background:#fff;border-radius:20px;max-width:360px;width:100%;padding:20px;font-family:Inter,sans-serif;">
-              <h3 style="margin:0 0 6px;font-size:16px;font-weight:800;color:#1C1917;">Cloud Backend Sync</h3>
-              <p style="margin:0 0 12px;font-size:12px;color:#57534E;">Enter your live Render or Replit Vendorra URL to sync Web, Mobile APK, and Admin data.</p>
-              <input id="vk-api-input" type="url" value="${current}" placeholder="https://vendorra.onrender.com"
-                style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #D6D3D1;border-radius:12px;font-size:13px;margin-bottom:12px;" />
-              <div id="vk-api-status" style="font-size:12px;margin-bottom:10px;color:#EA580C;font-weight:600;"></div>
-              <div style="display:flex;gap:8px;">
-                <button id="vk-api-save" type="button" style="flex:1;padding:10px;border:none;border-radius:12px;background:#EA580C;color:#fff;font-weight:700;font-size:13px;cursor:pointer;">Save &amp; Sync</button>
-                <button id="vk-api-close" type="button" style="padding:10px 14px;border:1px solid #D6D3D1;border-radius:12px;background:#fff;color:#44403C;font-weight:700;font-size:13px;cursor:pointer;">Close</button>
-              </div>
-            </div>
-          `;
-          document.body.appendChild(modal);
-          modal.querySelector('#vk-api-close').onclick = () => modal.remove();
-          modal.querySelector('#vk-api-save').onclick = async () => {
-            const val = modal.querySelector('#vk-api-input').value;
-            const statusEl = modal.querySelector('#vk-api-status');
-            window.VendorraCloud.setApiUrl(val);
-            statusEl.textContent = 'Connecting to cloud API...';
-            const res = await window.VendorraCloud.syncFromCloud();
-            if (res.ok) {
-              statusEl.style.color = '#16A34A';
-              statusEl.textContent = 'Synced successfully! Reloading...';
-              setTimeout(() => window.location.reload(), 600);
-            } else {
-              statusEl.style.color = '#DC2626';
-              statusEl.textContent = 'Error: ' + res.reason;
-            }
-          };
+        fab.addEventListener('click', function () {
+          const btn = document.getElementById('btn-cloud-sync');
+          if (btn) btn.click();
         });
         if (document.body.classList.contains('apk-mode')) {
           document.body.appendChild(fab);
