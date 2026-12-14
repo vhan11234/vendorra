@@ -204,7 +204,7 @@
       // =========================================================================
       // 1. SEED DATA, ROLE NORMALIZATION & PERSISTENCE
       // =========================================================================
-      const STORAGE_KEY = 'vendorra_state_v3';
+      const STORAGE_KEY = 'vendorra_state_v4';
 
       const SEED_USERS = [
         { id: 'u-buyer', name: 'Maya Santos', email: 'maya@vendorra.ph', role: 'buyer', location: 'Bacolod City, PH', joinedAt: '2026-10-12' },
@@ -341,8 +341,12 @@
       }
 
       function createDefaultState() {
+        const isWide = typeof window !== 'undefined' && window.innerWidth >= 768;
         return {
-          mode: 'mobile', // Mobile-first default! Users can toggle Web / Mobile in header
+          page: isWide ? 'landing' : 'app', // 'landing' | 'login' | 'app'
+          authTab: 'signin', // 'signin' | 'signup'
+          isAuthenticated: !isWide,
+          mode: isWide ? 'web' : 'mobile',
           activeTab: 'shop', // Role-scoped active tab
           adminCatalogFilter: 'all',
           currentUserId: 'u-buyer',
@@ -1776,6 +1780,11 @@
                   <span>${state.offlineMode ? `Offline (${state.offlineQueue.length})` : 'Test Offline'}</span>
                 </button>
               </div>
+              <button type="button" data-action="sign-out"
+                class="w-full py-2.5 px-3 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-extrabold flex items-center justify-center gap-1.5 hover:bg-red-100 transition">
+                <i data-lucide="log-out" class="w-4 h-4"></i>
+                <span>Sign Out</span>
+              </button>
             </div>
           </div>
         `;
@@ -1798,6 +1807,223 @@
         if (tab.startsWith('admin-')) return renderAdminScreen(user, tab, isMobile);
         if (tab === 'scan') return renderQrScanner(isMobile);
         return renderProfileScreen(user, isMobile);
+      }
+
+      function renderLandingPage() {
+        const featured = state.products.filter(p => p.status === 'approved').slice(0, 4);
+        return `
+          <div class="bg-[#FFFBF7] text-[#161210]">
+            <!-- Hero Section -->
+            <section class="max-w-7xl mx-auto px-4 sm:px-6 pt-10 pb-14 lg:pt-16 lg:pb-20">
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+                <div class="lg:col-span-6 space-y-6">
+                  <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-orange-100 text-[#C2410C] text-xs font-extrabold">
+                    <span class="w-2 h-2 rounded-full bg-[#EA580C]"></span>
+                    <span>Web &amp; Android Mobile Marketplace · Live Cloud Sync</span>
+                  </div>
+                  <h1 class="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] text-[#161210]">
+                    Buy &amp; sell locally with <span class="text-transparent bg-clip-text bg-gradient-to-r from-[#FF5A1F] to-[#C2410C]">Vendorra.</span>
+                  </h1>
+                  <p class="text-base sm:text-lg text-ink-700 leading-relaxed max-w-xl">
+                    List items in seconds from your phone with camera upload and GPS tagging, scan product QR codes in person, and manage everything from one real-time Web &amp; Admin console.
+                  </p>
+                  <div class="flex flex-wrap items-center gap-3 pt-1">
+                    <button type="button" data-action="go-login" data-authtab="signin"
+                      class="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white font-extrabold text-sm shadow-md transition flex items-center gap-2">
+                      <span>Log In to Vendorra</span>
+                      <i data-lucide="arrow-right" class="w-4 h-4"></i>
+                    </button>
+                    <button type="button" data-action="go-login" data-authtab="signup"
+                      class="px-6 py-3.5 rounded-2xl bg-white border border-stone-200 hover:border-orange-300 text-[#161210] font-extrabold text-sm shadow-xs transition">
+                      Create Free Account
+                    </button>
+                    <button type="button" data-action="enter-app-guest"
+                      class="px-4 py-3.5 rounded-2xl text-sm font-bold text-[#EA580C] hover:bg-orange-50 transition">
+                      Browse Marketplace
+                    </button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-6 pt-3 text-xs font-semibold text-ink-500">
+                    <span class="flex items-center gap-1.5"><i data-lucide="check-circle-2" class="w-4 h-4 text-[#EA580C]"></i> 0% Listing Fees</span>
+                    <span class="flex items-center gap-1.5"><i data-lucide="check-circle-2" class="w-4 h-4 text-[#EA580C]"></i> Live QR &amp; Cart Sync</span>
+                    <span class="flex items-center gap-1.5"><i data-lucide="check-circle-2" class="w-4 h-4 text-[#EA580C]"></i> Admin Moderation</span>
+                  </div>
+                </div>
+
+                <!-- Live Marketplace Preview Grid -->
+                <div class="lg:col-span-6">
+                  <div class="bg-white rounded-3xl border border-orange-100 p-4 sm:p-5 shadow-xl shadow-orange-950/5 space-y-4">
+                    <div class="flex items-center justify-between">
+                      <span class="text-xs font-extrabold uppercase tracking-wider text-ink-500">Live on Vendorra</span>
+                      <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">${featured.length} Verified Listings</span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      ${featured.map(p => `
+                        <button type="button" data-action="enter-app-guest" class="text-left group rounded-2xl border border-stone-200/80 overflow-hidden bg-[#FFFBF7] hover:border-orange-300 transition">
+                          <div class="aspect-[4/3] overflow-hidden bg-ink-100">
+                            <img src="${esc(p.image)}" alt="${esc(p.title)}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                          </div>
+                          <div class="p-2.5">
+                            <div class="text-xs font-bold text-[#161210] truncate">${esc(p.title)}</div>
+                            <div class="text-xs font-extrabold text-[#EA580C] mt-0.5">${formatPHP(p.price)}</div>
+                          </div>
+                        </button>
+                      `).join('')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Built for Every Role -->
+            <section class="bg-white border-y border-stone-200/70 py-14">
+              <div class="max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
+                <div class="text-center max-w-2xl mx-auto space-y-2">
+                  <span class="text-xs font-extrabold uppercase tracking-wider text-[#EA580C]">One Platform, Three Tailored Views</span>
+                  <h2 class="text-2xl sm:text-3xl font-extrabold text-[#161210]">Designed for Buyers, Sellers, and Admins</h2>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  <div class="rounded-3xl border border-orange-200/80 bg-[#FFFBF7] p-6 space-y-3">
+                    <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#FF5A1F] to-[#EA580C] text-white flex items-center justify-center"><i data-lucide="shopping-bag" class="w-5 h-5"></i></div>
+                    <h3 class="font-extrabold text-base text-[#161210]">Buyers</h3>
+                    <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Search nearby deals with GPS filtering, scan seller QR tags with your phone camera, and keep your cart synced across Web and Android.</p>
+                  </div>
+                  <div class="rounded-3xl border border-amber-200/80 bg-[#FFFBF7] p-6 space-y-3">
+                    <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#9A3412] to-[#C2410C] text-white flex items-center justify-center"><i data-lucide="camera" class="w-5 h-5"></i></div>
+                    <h3 class="font-extrabold text-base text-[#161210]">Sellers</h3>
+                    <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Open Seller Studio to snap product photos, auto-tag pickup locations via GPS, generate scannable QR codes, and track store sales.</p>
+                  </div>
+                  <div class="rounded-3xl border border-stone-300/80 bg-[#FFFBF7] p-6 space-y-3">
+                    <div class="w-11 h-11 rounded-2xl bg-[#161210] text-orange-400 flex items-center justify-center"><i data-lucide="shield-check" class="w-5 h-5"></i></div>
+                    <h3 class="font-extrabold text-base text-[#161210]">Admins</h3>
+                    <p class="text-xs sm:text-sm text-ink-700 leading-relaxed">Approve or reject new listings in one tap, monitor total GMV, update order fulfillment statuses, and oversee registered accounts.</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- CTA Banner -->
+            <section class="max-w-7xl mx-auto px-4 sm:px-6 py-12">
+              <div class="rounded-3xl bg-gradient-to-r from-[#161210] via-[#29211C] to-[#9A3412] text-white p-8 sm:p-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-lg">
+                <div class="space-y-1.5 max-w-xl">
+                  <h2 class="text-2xl font-extrabold">Ready to explore Vendorra?</h2>
+                  <p class="text-sm text-orange-100/90">Sign in with your account or jump right in with our demo Buyer, Seller, and Admin accounts.</p>
+                </div>
+                <div class="flex flex-wrap gap-3 shrink-0">
+                  <button type="button" data-action="go-login" data-authtab="signin" class="px-6 py-3 rounded-2xl bg-[#FF5A1F] hover:bg-[#EA580C] text-white font-extrabold text-sm transition">
+                    Sign In Now
+                  </button>
+                  <button type="button" data-action="open-mobile-demo" class="px-5 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white font-bold text-sm transition flex items-center gap-2">
+                    <i data-lucide="smartphone" class="w-4 h-4"></i> Preview Mobile App
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        `;
+      }
+
+      function renderLoginPage() {
+        const isSignUp = state.authTab === 'signup';
+        return `
+          <div class="min-h-[calc(100vh-120px)] flex items-center justify-center px-4 py-10 bg-[#FFFBF7]">
+            <div class="w-full max-w-4xl bg-white rounded-3xl border border-stone-200/80 shadow-xl shadow-orange-950/5 overflow-hidden grid grid-cols-1 md:grid-cols-12">
+              <!-- Left Brand Panel -->
+              <div class="md:col-span-5 bg-gradient-to-br from-[#FF5A1F] via-[#EA580C] to-[#9A3412] text-white p-8 flex flex-col justify-between gap-8">
+                <div class="space-y-4">
+                  <button type="button" data-action="go-landing" class="inline-flex items-center gap-2 text-xs font-bold text-orange-100 hover:text-white">
+                    <i data-lucide="arrow-left" class="w-4 h-4"></i> Back to Home
+                  </button>
+                  <div class="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur p-2.5 flex items-center justify-center border border-white/25">
+                    <svg viewBox="0 0 64 64" class="w-full h-full" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                      <path d="M22 23a10 10 0 0 1 20 0" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+                      <rect x="14" y="22" width="36" height="30" rx="7" fill="#FFFFFF"/>
+                      <path d="M24 31l8 13 8-13" fill="none" stroke="#EA580C" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </div>
+                  <h1 class="text-2xl font-extrabold tracking-tight">Welcome to Vendorra</h1>
+                  <p class="text-xs sm:text-sm text-orange-50/90 leading-relaxed">
+                    Sign in to sync your cart, listings, QR codes, and orders seamlessly between the Web App and your Android mobile app.
+                  </p>
+                </div>
+                <div class="space-y-2 text-xs text-orange-100/90">
+                  <div class="font-extrabold uppercase tracking-wider text-[10px] text-orange-200">Quick Demo Credentials</div>
+                  <div>Buyer: <span class="font-mono text-white">maya@vendorra.ph</span> / <span class="font-mono">password123</span></div>
+                  <div>Seller: <span class="font-mono text-white">carlo@vendorra.ph</span> / <span class="font-mono">password123</span></div>
+                  <div>Admin: <span class="font-mono text-white">admin@vendorra.ph</span> / <span class="font-mono">admin123</span></div>
+                </div>
+              </div>
+
+              <!-- Right Auth Form Panel -->
+              <div class="md:col-span-7 p-6 sm:p-8 space-y-6">
+                <!-- Sign In / Sign Up Switcher -->
+                <div class="grid grid-cols-2 bg-ink-100 p-1 rounded-2xl">
+                  <button type="button" data-action="set-auth-tab" data-authtab="signin"
+                    class="py-2 rounded-xl text-xs font-extrabold transition ${!isSignUp ? 'bg-white text-[#161210] shadow-xs' : 'text-ink-500'}">Sign In</button>
+                  <button type="button" data-action="set-auth-tab" data-authtab="signup"
+                    class="py-2 rounded-xl text-xs font-extrabold transition ${isSignUp ? 'bg-white text-[#161210] shadow-xs' : 'text-ink-500'}">Create Account</button>
+                </div>
+
+                ${!isSignUp ? `
+                  <form id="page-login-form" class="space-y-4">
+                    <div>
+                      <label class="block text-xs font-bold text-ink-700 mb-1" for="login-email">Email Address</label>
+                      <input id="login-email" type="email" required value="maya@vendorra.ph" placeholder="you@vendorra.ph"
+                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-ink-700 mb-1" for="login-password">Password</label>
+                      <input id="login-password" type="password" required value="password123" placeholder="••••••••"
+                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                    </div>
+                    <button type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white font-extrabold text-sm shadow-sm transition">
+                      Sign In to Marketplace
+                    </button>
+                  </form>
+                ` : `
+                  <form id="page-register-form" class="space-y-3.5">
+                    <div>
+                      <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-name">Full Name</label>
+                      <input id="page-reg-name" type="text" required placeholder="e.g. Juan Dela Cruz"
+                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-email">Email Address</label>
+                      <input id="page-reg-email" type="email" required placeholder="you@example.com"
+                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-password">Password</label>
+                        <input id="page-reg-password" type="password" required minlength="6" placeholder="Min 6 chars"
+                          class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-bold text-ink-700 mb-1" for="page-reg-role">Account Role</label>
+                        <select id="page-reg-role" class="w-full px-3 py-2.5 rounded-xl border border-stone-200 text-sm bg-white font-bold">
+                          <option value="buyer">Buyer</option>
+                          <option value="seller">Seller</option>
+                        </select>
+                      </div>
+                    </div>
+                    <button type="submit" class="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-[#EA580C] text-white font-extrabold text-sm shadow-sm transition">
+                      Create Account &amp; Continue
+                    </button>
+                  </form>
+                `}
+
+                <!-- Instant One-Click Demo Role Access -->
+                <div class="pt-4 border-t border-stone-100 space-y-2.5">
+                  <div class="text-[11px] font-extrabold uppercase tracking-wider text-ink-500 text-center">Or Instant Demo Access</div>
+                  <div class="grid grid-cols-3 gap-2">
+                    <button type="button" data-action="demo-login" data-userid="u-buyer" class="py-2 px-2 rounded-xl border border-orange-200 bg-orange-50 text-[#C2410C] text-xs font-extrabold hover:bg-orange-100 transition">Buyer</button>
+                    <button type="button" data-action="demo-login" data-userid="u-seller" class="py-2 px-2 rounded-xl border border-amber-200 bg-amber-50 text-[#9A3412] text-xs font-extrabold hover:bg-amber-100 transition">Seller</button>
+                    <button type="button" data-action="demo-login" data-userid="u-admin" class="py-2 px-2 rounded-xl bg-[#161210] text-orange-300 text-xs font-extrabold hover:bg-stone-800 transition">Admin</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
       }
 
       function renderMobileShell() {
@@ -2131,7 +2357,14 @@
         ensureValidTabForRole();
         updateHeader();
         const root = document.getElementById('app-root');
-        root.innerHTML = state.mode === 'mobile' ? renderMobileShell() : renderWebShell();
+        const isApk = document.body.classList.contains('apk-mode');
+        if (!isApk && state.page === 'landing') {
+          root.innerHTML = renderLandingPage();
+        } else if (!isApk && state.page === 'login') {
+          root.innerHTML = renderLoginPage();
+        } else {
+          root.innerHTML = state.mode === 'mobile' ? renderMobileShell() : renderWebShell();
+        }
         renderModal();
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
           window.lucide.createIcons();
@@ -2149,10 +2382,63 @@
         }
         const action = el.getAttribute('data-action');
         if (action === 'go-home') {
+          if (state.isAuthenticated) {
+            state.page = 'app';
+            state.activeTab = getRoleTheme(getCurrentUser().role).defaultTab;
+          } else {
+            state.page = 'landing';
+          }
+          persistState();
+          render();
+        } else if (action === 'go-landing') {
+          state.page = 'landing';
+          persistState();
+          render();
+        } else if (action === 'go-login') {
+          state.page = 'login';
+          state.authTab = el.getAttribute('data-authtab') || 'signin';
+          persistState();
+          render();
+        } else if (action === 'set-auth-tab') {
+          state.authTab = el.getAttribute('data-authtab') || 'signin';
+          render();
+        } else if (action === 'enter-app-guest') {
+          state.page = 'app';
+          state.isAuthenticated = true;
+          state.mode = 'web';
           state.activeTab = getRoleTheme(getCurrentUser().role).defaultTab;
+          persistState();
+          render();
+        } else if (action === 'open-mobile-demo') {
+          state.page = 'app';
+          state.isAuthenticated = true;
+          state.mode = 'mobile';
+          state.activeTab = getRoleTheme(getCurrentUser().role).defaultTab;
+          persistState();
+          render();
+        } else if (action === 'demo-login') {
+          state.currentUserId = el.getAttribute('data-userid');
+          state.isAuthenticated = true;
+          state.page = 'app';
+          const switched = getCurrentUser();
+          state.activeTab = getRoleTheme(switched.role).defaultTab;
+          persistState();
+          if (CloudSync.getBaseUrl()) {
+            CloudSync.ensureAuthForCurrentUser().then(() => CloudSync.pullAll(true));
+          }
+          showToast(`Signed in as ${switched.name} (${switched.role.toUpperCase()})`, 'success');
+          render();
+        } else if (action === 'sign-out') {
+          state.isAuthenticated = false;
+          state.page = 'landing';
+          CloudSync.setToken('');
+          persistState();
+          showToast('Signed out of Vendorra.', 'info');
           render();
         } else if (action === 'set-mode') {
           state.mode = el.getAttribute('data-mode');
+          state.page = 'app';
+          state.isAuthenticated = true;
           persistState();
           render();
         } else if (action === 'set-tab') {
@@ -2284,6 +2570,77 @@
       document.addEventListener('submit', function (e) {
         e.preventDefault();
         const formId = e.target.id;
+        if (formId === 'page-login-form') {
+          const email = (document.getElementById('login-email')?.value || '').trim().toLowerCase();
+          const password = document.getElementById('login-password')?.value || '';
+          const matchedLocal = state.users.find(u => u.email.toLowerCase() === email);
+          const completeLogin = (userObj) => {
+            const norm = normalizeUserRole(userObj);
+            if (!state.users.some(u => u.id === norm.id)) state.users.push(norm);
+            state.currentUserId = norm.id;
+            state.isAuthenticated = true;
+            state.page = 'app';
+            state.activeTab = getRoleTheme(norm.role).defaultTab;
+            persistState();
+            showToast(`Welcome back, ${norm.name}!`, 'success');
+            render();
+          };
+          if (CloudSync.getBaseUrl() && !state.offlineMode) {
+            CloudSync.request('/api/auth/login', {
+              method: 'POST',
+              body: JSON.stringify({ email, password })
+            }).then(res => {
+              if (res.token) CloudSync.setToken(res.token);
+              completeLogin(res.user);
+              CloudSync.pullAll(true);
+            }).catch(err => showToast(err.message || 'Invalid email or password', 'error'));
+            return;
+          }
+          if (!matchedLocal || (DEMO_PASSWORDS[email] && DEMO_PASSWORDS[email] !== password)) {
+            showToast('Invalid email or password.', 'error');
+            return;
+          }
+          completeLogin(matchedLocal);
+          return;
+        }
+        if (formId === 'page-register-form') {
+          const name = (document.getElementById('page-reg-name')?.value || '').trim();
+          const email = (document.getElementById('page-reg-email')?.value || '').trim().toLowerCase();
+          const password = document.getElementById('page-reg-password')?.value || '';
+          const role = document.getElementById('page-reg-role')?.value === 'seller' ? 'seller' : 'buyer';
+          if (!name || !email || password.length < 6) {
+            showToast('Complete all fields (password min 6 chars).', 'error');
+            return;
+          }
+          const finishReg = (uObj) => {
+            const norm = Object.assign({}, normalizeUserRole(uObj), { role });
+            state.users.push(norm);
+            state.currentUserId = norm.id;
+            state.isAuthenticated = true;
+            state.page = 'app';
+            state.activeTab = getRoleTheme(role).defaultTab;
+            persistState();
+            showToast(`Account created! Welcome, ${norm.name}.`, 'success');
+            render();
+          };
+          if (CloudSync.getBaseUrl() && !state.offlineMode) {
+            CloudSync.request('/api/auth/register', {
+              method: 'POST',
+              body: JSON.stringify({ name, email, password, location: state.userLocationLabel })
+            }).then(res => {
+              if (res.token) CloudSync.setToken(res.token);
+              finishReg(res.user);
+              CloudSync.pullAll(true);
+            }).catch(err => showToast(err.message || 'Registration failed', 'error'));
+            return;
+          }
+          if (state.users.some(u => u.email.toLowerCase() === email)) {
+            showToast('Email already registered.', 'error');
+            return;
+          }
+          finishReg({ id: 'u-' + Date.now(), name, email, role, location: state.userLocationLabel, joinedAt: new Date().toISOString().slice(0, 10) });
+          return;
+        }
         if (formId === 'sell-item-form') createListing(state.sellDraft);
         else if (formId === 'checkout-form') executeCheckout(document.getElementById('checkout-address')?.value);
         else if (formId === 'qr-scan-form') scanQrCodeValue(document.getElementById('qr-code-input')?.value);
