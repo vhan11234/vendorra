@@ -30,7 +30,7 @@ productsRouter.get('/', (req, res) => {
 });
 
 productsRouter.get('/qr/:code', (req, res) => {
-  const product = store.getProductByQr(req.params.code);
+  const product = store.getProductByQr(String(req.params.code || ''));
   if (!product) {
     res.status(404).json({ error: 'Listing not found for that QR code' });
     return;
@@ -39,7 +39,7 @@ productsRouter.get('/qr/:code', (req, res) => {
 });
 
 productsRouter.get('/:id', (req, res) => {
-  const product = store.getProductById(req.params.id);
+  const product = store.getProductById(String(req.params.id || ''));
   if (!product) {
     res.status(404).json({ error: 'Product not found' });
     return;
@@ -76,7 +76,7 @@ productsRouter.post('/', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 productsRouter.delete('/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const product = store.getProductById(req.params.id);
+  const product = store.getProductById(String(req.params.id || ''));
   if (!product) {
     res.status(404).json({ error: 'Product not found' });
     return;
