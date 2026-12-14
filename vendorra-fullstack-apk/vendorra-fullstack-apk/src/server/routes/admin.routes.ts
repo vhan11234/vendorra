@@ -33,7 +33,7 @@ adminRouter.patch('/products/:id/status', (req, res) => {
     res.status(400).json({ error: 'Invalid status' });
     return;
   }
-  const updated = store.updateProductStatus(String(req.params.id || ''), parsed.data.status);
+  const updated = store.updateProductStatus(req.params.id, parsed.data.status);
   if (!updated) {
     res.status(404).json({ error: 'Product not found' });
     return;
@@ -55,7 +55,7 @@ adminRouter.patch('/orders/:id/status', (req, res) => {
     res.status(400).json({ error: 'Invalid order status' });
     return;
   }
-  const updated = store.updateOrderStatus(String(req.params.id || ''), parsed.data.status);
+  const updated = store.updateOrderStatus(req.params.id, parsed.data.status);
   if (!updated) {
     res.status(404).json({ error: 'Order not found' });
     return;

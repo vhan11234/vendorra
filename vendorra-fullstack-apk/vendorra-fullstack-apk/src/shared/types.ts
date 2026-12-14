@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export type UserRole = 'user' | 'admin';
+export type UserRole = 'buyer' | 'seller' | 'user' | 'admin';
 export type ProductStatus = 'pending' | 'approved' | 'rejected';
 export type OrderStatus = 'Pending' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
 
@@ -64,11 +64,14 @@ export interface NotificationItem {
   createdAt: string;
 }
 
+export interface CartItem { productId: string; qty: number; }
+
 export interface DatabaseSchema {
   users: User[];
   products: Product[];
   orders: Order[];
   notifications: NotificationItem[];
+  carts?: Record<string, CartItem[]>;
 }
 
 export const RegisterSchema = z.object({

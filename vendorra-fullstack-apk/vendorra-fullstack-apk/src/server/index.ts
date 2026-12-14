@@ -7,6 +7,7 @@ import helmet from 'helmet';
 import { authRouter } from './routes/auth.routes.js';
 import { productsRouter } from './routes/products.routes.js';
 import { ordersRouter } from './routes/orders.routes.js';
+import { cartRouter } from './routes/cart.routes.js';
 import { adminRouter } from './routes/admin.routes.js';
 import { store } from './db/store.js';
 
@@ -43,6 +44,7 @@ export function createApp() {
   app.use('/api/auth', authRouter);
   app.use('/api/products', productsRouter);
   app.use('/api/orders', ordersRouter);
+  app.use('/api/cart', cartRouter);
   app.use('/api/admin', adminRouter);
 
   // Serve Mobile PWA & Web Frontend

@@ -32,3 +32,23 @@ if (!xml.includes('android:usesCleartextTraffic')) {
 
 fs.writeFileSync(manifestPath, xml, 'utf8');
 console.log('Configured AndroidManifest.xml with Camera, GPS, Internet & Notification permissions.');
+
+
+// Apply custom Vendorra orange launcher icons across all Android densities
+const densityMap = [
+  ['mipmap-mdpi', 'icon-48.png'],
+  ['mipmap-hdpi', 'icon-72.png'],
+  ['mipmap-xhdpi', 'icon-96.png'],
+  ['mipmap-xxhdpi', 'icon-144.png'],
+  ['mipmap-xxxhdpi', 'icon-192.png']
+];
+for (const [folder, file] of densityMap) {
+  const srcIcon = path.resolve('assets/icons', file);
+  const resDir = path.resolve('android/app/src/main/res', folder);
+  if (fs.existsSync(srcIcon) && fs.existsSync(resDir)) {
+    fs.copyFileSync(srcIcon, path.join(resDir, 'ic_launcher.png'));
+    fs.copyFileSync(srcIcon, path.join(resDir, 'ic_launcher_round.png'));
+    fs.copyFileSync(srcIcon, path.join(resDir, 'ic_launcher_foreground.png'));
+  }
+}
+console.log('Applied custom Vendorra orange launcher icons to Android APK.');

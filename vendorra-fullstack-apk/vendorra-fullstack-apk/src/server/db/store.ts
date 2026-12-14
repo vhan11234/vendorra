@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatabaseSchema, NotificationItem, Order, Product, User } from '../../shared/types.js';
+import type { CartItem, DatabaseSchema, NotificationItem, Order, Product, User } from '../../shared/types.js';
 import { hashPassword } from '../middleware/auth.js';
 
 const DATA_FILE = path.resolve(process.env.DATA_FILE || './data/vendorra.json');
@@ -13,7 +13,7 @@ function buildSeedData(): DatabaseSchema {
         name: 'Maya Santos',
         email: 'maya@vendorra.ph',
         passwordHash: hashPassword('password123'),
-        role: 'user',
+        role: 'buyer',
         location: 'Bacolod City, PH',
         joinedAt: '2026-10-12'
       },
@@ -22,7 +22,7 @@ function buildSeedData(): DatabaseSchema {
         name: 'Carlo Reyes',
         email: 'carlo@vendorra.ph',
         passwordHash: hashPassword('password123'),
-        role: 'user',
+        role: 'seller',
         location: 'Iloilo City, PH',
         joinedAt: '2026-10-18'
       },
@@ -167,6 +167,13 @@ class VendorraStore {
         const raw = fs.readFileSync(this.filePath, 'utf8');
         const parsed = JSON.parse(raw) as DatabaseSchema;
         if (Array.isArray(parsed.users) && Array.isArray(parsed.products)) {
+          parsed.users = parsed.users.map(u => {
+            if (u.id === 'u-buyer' || u.email === 'maya@vendorra.ph') return { ...u, role: 'buyer' };
+            if (u.id === 'u-seller' || u.email === 'carlo@vendorra.ph') return { ...u, role: 'seller' };
+            if (u.id === 'u-admin' || u.email === 'admin@vendorra.ph') return { ...u, role: 'admin' };
+            return u;
+          });
+          if (!parsed.carts) parsed.carts = {};
           return parsed;
         }
       }
@@ -275,6 +282,18 @@ class VendorraStore {
 
   getNotifications(): NotificationItem[] {
     return this.data.notifications;
+  }
+
+  getCart(userId: string): CartItem[] {
+    if (!this.data.carts) this.data.carts = {};
+    return this.data.carts[userId] || [];
+  }
+
+  setCart(userId: string, items: CartItem[]): CartItem[] {
+    if (!this.data.carts) this.data.carts = {};
+    this.data.carts[userId] = items;
+    this.persist();
+    return items;
   }
 
   addNotification(n: NotificationItem): void {
